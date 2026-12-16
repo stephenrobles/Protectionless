@@ -22,7 +22,8 @@ final class CoverWindow: NSWindow {
         setAccessibilityElement(false)
         ignoresMouseEvents = true
         blocker.isOpaque = false
-        blocker.backgroundColor = NSColor(white: 0, alpha: 0.004) // Fully clear windows don't receive clicks.
+        blocker.backgroundColor = .clear
+        blocker.ignoresMouseEvents = false // Set outright, this also catches clicks where a window is clear.
         blocker.hasShadow = false
         blocker.isReleasedWhenClosed = false
         blocker.animationBehavior = .none
