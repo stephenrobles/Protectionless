@@ -8,6 +8,9 @@ import ApplicationServices
 /// - on a MacBook with a Dynamic Island, that activity in the black capsule around the camera or a bubble beside it.
 ///   macOS draws that area over every window, whatever its level or space, so it can be found but not covered;
 /// - with its Live Activity turned off, a plain stack symbol: a status item of AXVisualSupportAgent itself.
+///
+/// With more than one display, each has a menu bar with its own copy of the icon. The lists of menu bar items only
+/// give positions on the active display, but MenuBarAgent has a window for every display's bar.
 enum IconFinder {
     struct Icon: Equatable {
         enum Form: Equatable { case pill, island, symbol }
@@ -18,6 +21,8 @@ enum IconFinder {
         var spaceBefore: CGFloat = 0, spaceAfter: CGFloat = 0
         /// Where the empty stretch before every menu bar item ends, if this is known.
         var itemsStart: CGFloat?
+        /// The left end of the menu bar it is in.
+        var barStart: CGFloat = 0
         /// The window level it is drawn at.
         var level: Int
     }
@@ -65,26 +70,47 @@ enum IconFinder {
         }
 
         let windowsOfAgent = agentWindows()
-        let items = statusItems(of: menuBarAgentID)
+        let listed = statusItems(of: menuBarAgentID)
         // There is always at least a clock or Control Center, so nothing at all means no answer.
-        guard !items.isEmpty else { return nil }
+        guard !listed.isEmpty else { return nil }
         // Activities around the camera have a window of their own. They are also listed with the menu bar items.
         func isIsland(_ window: AXUIElement) -> Bool { string(window, kAXIdentifierAttribute) == "ax-center-hud-window" }
         let island = windowsOfAgent.filter(isIsland).flatMap { find(in: $0, depth: 0) }.compactMap { frame($0) }
-        let pills = items.filter { isIcon($0) }.compactMap { frame($0) }
-            .filter { pill in isInBar(pill) && !island.contains { $0.intersects(pill) } }.map { frame in
-            // The menu bar's own window holds a slot for every item, whichever app it belongs to.
-            let slots = windowsOfAgent.filter { !isIsland($0) }.flatMap { children($0) }.compactMap { self.frame($0) }.filter { $0.width < 600 }
+        let menuBars = windowsOfAgent.filter { !isIsland($0) }.compactMap { MenuBar($0) }
+
+        func pill(_ frame: CGRect, in bar: MenuBar?) -> Icon {
+            let slots = bar?.slots.map(\.frame).filter { $0.width < 600 } ?? []
             let before = slots.map(\.maxX).filter { $0 <= frame.minX + 1 }.max()
             let after = slots.map(\.minX).filter { $0 >= frame.maxX - 1 }.min()
             return Icon(form: .pill, frame: frame, spaceBefore: before.map { frame.minX - $0 } ?? .infinity,
-                        spaceAfter: after.map { $0 - frame.maxX } ?? 0, itemsStart: slots.map(\.minX).min(), level: level(at: frame))
+                        spaceAfter: after.map { $0 - frame.maxX } ?? 0, itemsStart: slots.map(\.minX).min(),
+                        barStart: bar?.frame.minX ?? 0, level: level(at: frame))
         }
-        let symbols = statusItems(of: agentID).filter {
-            let labels = labels($0)
-            return labels.isEmpty || labels.contains(where: { isLabel($0) })
-        }.compactMap { frame($0) }.filter { isInBar($0) }.map { Icon(form: .symbol, frame: $0, level: level(at: $0)) }
-        return pills + symbols + island.map { Icon(form: .island, frame: $0, level: level(at: $0)) }
+        var pills = menuBars.flatMap { bar in bar.slots.filter { isIcon($0.element) }.map { pill($0.frame, in: bar) } }
+        // The list of items should have nothing new, but don't miss the icon if a window couldn't be read.
+        for frame in listed.filter({ isIcon($0) }).compactMap({ frame($0) }) where !pills.contains(where: { $0.frame.intersects(frame) }) {
+            pills.append(pill(frame, in: menuBars.first { $0.frame.intersects(frame) }))
+        }
+        pills.removeAll { pill in !isInBar(pill.frame) || island.contains { $0.intersects(pill.frame) } }
+
+        let ownItems = statusItems(of: agentID).compactMap { item in frame(item).map { (element: item, frame: $0) } }
+            .sorted { $0.frame.minX < $1.frame.minX }
+        var symbols: [CGRect] = []
+        for (index, item) in ownItems.enumerated() {
+            let labels = labels(item.element)
+            guard labels.isEmpty || labels.contains(where: { isLabel($0) }) else { continue }
+            symbols.append(item.frame)
+            // The other displays' bars only say which app a slot belongs to, so go by the order of the agent's slots.
+            for bar in menuBars where !bar.frame.intersects(item.frame) {
+                let slots = bar.slots(of: agentID)
+                guard slots.count == ownItems.count else { continue }
+                let slot = slots[index]
+                symbols.append(CGRect(x: slot.midX - item.frame.width / 2, y: slot.midY - item.frame.height / 2,
+                                      width: item.frame.width, height: item.frame.height))
+            }
+        }
+        return pills + symbols.filter { isInBar($0) }.map { Icon(form: .symbol, frame: $0, level: level(at: $0)) }
+            + island.map { Icon(form: .island, frame: $0, level: level(at: $0)) }
     }
 
     #if DEBUG
@@ -119,6 +145,29 @@ enum IconFinder {
     }
 
     // MARK: - Reading the screen
+
+    /// One display's menu bar, with a slot for every item, whichever app it belongs to.
+    private struct MenuBar {
+        var frame: CGRect
+        var slots: [(element: AXUIElement, frame: CGRect)]
+
+        init?(_ window: AXUIElement) {
+            guard let frame = IconFinder.frame(window) else { return nil }
+            self.frame = frame
+            slots = children(window).compactMap { slot in IconFinder.frame(slot).map { (slot, $0) } }
+        }
+
+        /// The slots that hold an app's items, from left to right. This asks only whose they are, not what is in them.
+        func slots(of bundleID: String) -> [CGRect] {
+            let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).map(\.processIdentifier)
+            return slots.filter { slot in
+                children(slot.element).contains { item in
+                    var owner: pid_t = 0
+                    return AXUIElementGetPid(item, &owner) == .success && apps.contains(owner)
+                }
+            }.map(\.frame).sorted { $0.minX < $1.minX }
+        }
+    }
 
     private struct Window { var owner: String, level: Int, frame: CGRect }
 

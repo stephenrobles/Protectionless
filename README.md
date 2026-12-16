@@ -9,6 +9,9 @@ It is a direct download from [beard.fm/app/protectionless](https://beard.fm/app/
   a Live Activity pill among the menu bar items, hosted by `MenuBarAgent`; on a MacBook with a Dynamic Island, the same
   activity around the camera, in `MenuBarAgent`'s `ax-center-hud-window`; or, with the Live Activity turned off, a plain
   stack symbol that is a status item of `AXVisualSupportAgent`.
+- With more than one display, each menu bar has its own copy. The lists of menu bar items only give positions on the active
+  display, so `IconFinder` goes through `MenuBarAgent`'s windows, one for each display's bar. Up to 1.0.4 it didn't, and the
+  icon stayed visible, dimmed, on the inactive displays.
 - `CoverWindow` puts a window over it. The macOS 27 menu bar is see-through, so no fixed colour would match. The window
   server takes a stretch of empty bar from before all the icons, as wide as the spot, and blends its ends into mirrored
   copies of the bar right beside the icon.

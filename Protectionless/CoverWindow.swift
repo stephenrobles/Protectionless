@@ -86,7 +86,7 @@ final class CoverWindow: NSWindow {
         var stretch: CGRect?
         if icon.form == .pill, let start = icon.itemsStart {
             let source = CGRect(x: start - 4 - hidden.width, y: hidden.minY, width: hidden.width, height: hidden.height)
-            if source.maxX <= hidden.minX, source.minX > (NSScreen.screens.first { $0.frame.minX...$0.frame.maxX ~= hidden.midX }?.frame.minX ?? 0) + 200 {
+            if source.maxX <= hidden.minX, source.minX > icon.barStart + 200 {
                 stretch = source
                 window = window.union(source)
             }
