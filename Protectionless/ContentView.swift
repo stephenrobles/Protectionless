@@ -40,7 +40,10 @@ struct ContentView: View {
                 .padding(.vertical, 4)
                 .accessibilityElement(children: .combine)
                 if hider.status == .needsAccess {
-                    Button("Open Accessibility Settings…") { hider.requestAccess() }
+                    Button("Open System Settings…") { hider.requestAccess() }
+                }
+                if hider.status == .island {
+                    Button("Open System Settings…") { hider.openLiveActivitySettings() }
                 }
             }
 
@@ -97,7 +100,7 @@ struct ContentView: View {
 
     private var statusSymbol: String {
         switch hider.status {
-        case .needsAccess: "exclamationmark.triangle.fill"
+        case .needsAccess, .island: "exclamationmark.triangle.fill"
         case .off: "pause.circle.fill"
         case .waiting, .hiding: "checkmark.circle.fill"
         }
@@ -105,7 +108,7 @@ struct ContentView: View {
 
     private var statusColor: Color {
         switch hider.status {
-        case .needsAccess: .orange
+        case .needsAccess, .island: .orange
         case .off: .secondary
         case .waiting, .hiding: .green
         }
@@ -113,7 +116,8 @@ struct ContentView: View {
 
     private var statusTitle: String {
         switch hider.status {
-        case .needsAccess: "Accessibility access needed"
+        case .needsAccess: "Protectionless needs access"
+        case .island: "One more step on this Mac"
         case .off: "Not hiding the icon"
         case .waiting: "Ready"
         case .hiding: "Hiding the icon"
@@ -122,8 +126,9 @@ struct ContentView: View {
 
     private var statusDetail: String {
         switch hider.status {
-        case .needsAccess: "Protectionless uses it to find the icon in your menu bar. Turn on Protectionless in the list and it starts right away."
+        case .needsAccess: "In Privacy & Security, open System & App Protection Override and turn on Protectionless. It needs that to find the icon, and starts right away."
         case .off: "The System & App Protection Override icon shows as usual."
+        case .island: "macOS is showing the icon around your camera, where no app can cover it. In System & App Protection Override, click the details button for each app and turn off Live Activity. The icon then moves to the menu bar, and Protectionless hides it there."
         case .waiting: "The System & App Protection Override icon isn't in your menu bar right now. It will be hidden when it appears."
         case .hiding: "The System & App Protection Override icon is in your menu bar, out of sight."
         }

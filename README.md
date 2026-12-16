@@ -6,16 +6,15 @@ It is a direct download from [beard.fm/app/protectionless](https://beard.fm/app/
 ## How it works
 
 - `IconFinder` asks the Accessibility API where the icon is. macOS shows it in one of three forms:
-  a Live Activity pill among the menu bar items, hosted by `MenuBarAgent`; on a MacBook with a camera capsule, the same
+  a Live Activity pill among the menu bar items, hosted by `MenuBarAgent`; on a MacBook with a Dynamic Island, the same
   activity around the camera, in `MenuBarAgent`'s `ax-center-hud-window`; or, with the Live Activity turned off, a plain
   stack symbol that is a status item of `AXVisualSupportAgent`.
 - `CoverWindow` puts a window over it. The macOS 27 menu bar is see-through, so no fixed colour would match. The window
   server takes a stretch of empty bar from before all the icons, as wide as the spot, and blends its ends into mirrored
-  copies of the bar right beside the icon. Around the camera it also redraws the black capsule at its resting size, the
-  camera area plus 6 points on each side.
-- `TopLayer` is for that camera area. macOS draws it on a layer above every normal window, so the cover goes into a space
-  of its own with the highest level (private SkyLight calls, looked up by name). Covers are put away on the lock screen and
-  the screen saver, where they would show on top. The app never receives those pixels, so it needs no Screen Recording access.
+  copies of the bar right beside the icon.
+- The island can't be covered. macOS draws it over every window, including one at the maximum level in a space with the
+  highest absolute level (tried in 1.0.3; a replica made of ordinary windows passes, the real thing doesn't). So the app asks
+  for each app's Live Activity to be turned off in System & App Protection Override, which leaves only the plain symbol.
 - `Hider` looks for the icon five times a second, moves the cover with it, and takes it away when the icon or the menu
   bar goes (full screen, auto-hide).
 
@@ -44,7 +43,7 @@ xcodebuild -project Protectionless.xcodeproj -scheme Protectionless -configurati
 ```
 
 Debug builds accept `-DebugAgentBundleID <id>`, which treats that app's status item as the plain symbol;
-`-DebugPill`, `-DebugCapsule`, `-DebugNeighbour` and `-DebugCamera "x y width height"`, which place a pretend icon; and `-DebugPrint`, which
+`-DebugPill "x y width height"`, which places a pretend icon; and `-DebugPrint`, which
 prints the diagnostics and quits.
 
 ## Releasing

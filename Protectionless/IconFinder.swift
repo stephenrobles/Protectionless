@@ -5,12 +5,12 @@ import ApplicationServices
 ///
 /// macOS shows it in one of three forms:
 /// - a Live Activity pill among the menu bar items, hosted by MenuBarAgent;
-/// - on a MacBook that shows activities around its camera, in the black capsule there, or in a round bubble beside
-///   it while something else has the capsule. Both are in a window of MenuBarAgent that covers the screen;
+/// - on a MacBook with a Dynamic Island, that activity in the black capsule around the camera or a bubble beside it.
+///   macOS draws that area over every window, whatever its level or space, so it can be found but not covered;
 /// - with its Live Activity turned off, a plain stack symbol: a status item of AXVisualSupportAgent itself.
 enum IconFinder {
     struct Icon: Equatable {
-        enum Form: Equatable { case pill, camera, symbol }
+        enum Form: Equatable { case pill, island, symbol }
         var form: Form
         /// In global coordinates with a top-left origin, like every rectangle here.
         var frame: CGRect
@@ -18,9 +18,6 @@ enum IconFinder {
         var spaceBefore: CGFloat = 0, spaceAfter: CGFloat = 0
         /// Where the empty stretch before every menu bar item ends, if this is known.
         var itemsStart: CGFloat?
-        /// Around the camera: the other activities there, and where the menu bar items after them begin.
-        var neighbours: [CGRect] = []
-        var itemsAfter: CGFloat = .infinity
         /// The window level it is drawn at.
         var level: Int
     }
@@ -51,11 +48,10 @@ enum IconFinder {
     /// Every form of the icon that is on screen, or nil when the menu bar didn't answer in time.
     static func icons() -> [Icon]? {
         #if DEBUG
-        // "x y width height": pretend the camera capsule is there, to test its cover on a Mac without one.
+        // "x y width height": pretend the icon is there, to test its cover.
         if let test = debugRect("DebugPill") {
             return [Icon(form: .pill, frame: test, spaceBefore: 16, spaceAfter: 8, itemsStart: test.minX - 62, level: 1400)]
         }
-        if let test = debugRect("DebugCapsule") { return [debugCamera(test)] }
         #endif
         let windows = screenWindows()
         // Full-screen apps and auto-hide take the menu bar off screen, but its items keep reporting a position.
@@ -72,28 +68,13 @@ enum IconFinder {
         let items = statusItems(of: menuBarAgentID)
         // There is always at least a clock or Control Center, so nothing at all means no answer.
         guard !items.isEmpty else { return nil }
-        // Activities around the camera are in a window of their own. They are also listed with the menu bar items.
-        let cameraWindows = windowsOfAgent.filter { string($0, kAXIdentifierAttribute) == "ax-center-hud-window" }
-        // The menu bar's own window holds a slot for every item, whichever app it belongs to.
-        let slots = windowsOfAgent.filter { string($0, kAXIdentifierAttribute) != "ax-center-hud-window" }
-            .flatMap { children($0) }.compactMap { self.frame($0) }.filter { $0.width < 600 }
-        let cameraIcons = cameraWindows.flatMap { find(in: $0, depth: 0) }.compactMap { frame($0) }
-            // The opened list is the same element, only taller. Leave that alone.
-            .filter { $0.height <= 60 }
-        // Other activities there have no identifier, but unlike menu bar items they don't start at the top edge.
-        let neighbours = cameraIcons.first.map { icon in
-            items.filter { !isIcon($0) }.compactMap { frame($0) }.filter { abs($0.minY - icon.minY) < 3 && $0.height >= icon.height - 6 }
-        } ?? []
-        let atCamera = cameraIcons.filter { icon in
-            // Something else has opened over it.
-            !neighbours.contains { $0.height > 60 && $0.intersects(icon) }
-        }.map { icon in
-            let end = (neighbours + [icon]).map(\.maxX).max() ?? icon.maxX
-            return Icon(form: .camera, frame: icon, neighbours: neighbours.filter { $0.height <= 60 },
-                        itemsAfter: slots.map(\.minX).filter { $0 >= end }.min() ?? .infinity, level: level(at: icon))
-        }
+        // Activities around the camera have a window of their own. They are also listed with the menu bar items.
+        func isIsland(_ window: AXUIElement) -> Bool { string(window, kAXIdentifierAttribute) == "ax-center-hud-window" }
+        let island = windowsOfAgent.filter(isIsland).flatMap { find(in: $0, depth: 0) }.compactMap { frame($0) }
         let pills = items.filter { isIcon($0) }.compactMap { frame($0) }
-            .filter { pill in isInBar(pill) && !cameraIcons.contains { $0.intersects(pill) } && pill.height <= 60 }.map { frame in
+            .filter { pill in isInBar(pill) && !island.contains { $0.intersects(pill) } }.map { frame in
+            // The menu bar's own window holds a slot for every item, whichever app it belongs to.
+            let slots = windowsOfAgent.filter { !isIsland($0) }.flatMap { children($0) }.compactMap { self.frame($0) }.filter { $0.width < 600 }
             let before = slots.map(\.maxX).filter { $0 <= frame.minX + 1 }.max()
             let after = slots.map(\.minX).filter { $0 >= frame.maxX - 1 }.min()
             return Icon(form: .pill, frame: frame, spaceBefore: before.map { frame.minX - $0 } ?? .infinity,
@@ -103,15 +84,10 @@ enum IconFinder {
             let labels = labels($0)
             return labels.isEmpty || labels.contains(where: { isLabel($0) })
         }.compactMap { frame($0) }.filter { isInBar($0) }.map { Icon(form: .symbol, frame: $0, level: level(at: $0)) }
-        return pills + atCamera + symbols
+        return pills + symbols + island.map { Icon(form: .island, frame: $0, level: level(at: $0)) }
     }
 
     #if DEBUG
-    private static func debugCamera(_ frame: CGRect) -> Icon {
-        let other = debugRect("DebugNeighbour").map { [$0] } ?? []
-        return Icon(form: .camera, frame: frame, neighbours: other, itemsAfter: frame.maxX + 200, level: 1400)
-    }
-
     static func debugRect(_ key: String) -> CGRect? {
         guard let n = UserDefaults.standard.string(forKey: key)?.split(separator: " ").compactMap({ Double($0) }), n.count == 4 else { return nil }
         return CGRect(x: n[0], y: n[1], width: n[2], height: n[3])
@@ -211,7 +187,7 @@ enum IconFinder {
                 + " left \(screen.auxiliaryTopLeftArea.map(text) ?? "-") right \(screen.auxiliaryTopRightArea.map(text) ?? "-")")
         }
         lines.append("\nMenu bar windows")
-        for window in screenWindows() where isSystem(window) && window.frame.minY < 60 && (window.frame.height < 200 || window.level > 24) {
+        for window in screenWindows() where isSystem(window) && window.frame.minY < 60 && window.frame.height < 200 {
             lines.append("  \(window.owner) level \(window.level) \(text(window.frame))")
         }
         // Only identifiers known to be the system's own are printed; an app's can name the app.
@@ -233,7 +209,7 @@ enum IconFinder {
         lines.append("\nAXVisualSupportAgent items")
         statusItems(of: agentID).forEach { describe($0, depth: 0) }
         lines.append("\nFound")
-        lines += (icons() ?? []).map { "  \($0.form) \(text($0.frame)) space \($0.spaceBefore) \($0.spaceAfter) level \($0.level) neighbours \($0.neighbours.map(text)) items after \($0.itemsAfter)" }
+        lines += (icons() ?? []).map { "  \($0.form) \(text($0.frame)) space \($0.spaceBefore) \($0.spaceAfter) level \($0.level)" }
         lines.append("\nCovers")
         for window in screenWindows() where window.owner == "Protectionless" && window.level >= Int(CGWindowLevelForKey(.assistiveTechHighWindow)) {
             lines.append("  level \(window.level) \(text(window.frame))")

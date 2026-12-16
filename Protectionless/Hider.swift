@@ -5,7 +5,8 @@ import Observation
 /// Keeps a cover over the icon whenever it is in the menu bar.
 @Observable
 final class Hider {
-    enum Status { case needsAccess, off, waiting, hiding }
+    /// `island`: the icon is around the camera, where nothing can cover it.
+    enum Status { case needsAccess, off, waiting, hiding, island }
 
     private(set) var status = Status.waiting
 
@@ -23,8 +24,6 @@ final class Hider {
     @ObservationIgnored private var follower: Timer?
     @ObservationIgnored private var followUntil = Date.distantPast
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
-    /// The lock screen and screen saver, when they are up. A cover on the top layer would show over them.
-    @ObservationIgnored private var away: Set<String> = []
 
     func start() {
         // macOS sends no notice when menu bar items move, so look for them a few times a second.
@@ -39,16 +38,6 @@ final class Hider {
         observers = [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.activeSpaceDidChangeNotification]
             .map { redraw(on: $0, from: workspace) }
             + [redraw(on: NSApplication.didChangeScreenParametersNotification, from: .default)]
-            + [("com.apple.screenIsLocked", "lock", true), ("com.apple.screenIsUnlocked", "lock", false),
-               ("com.apple.screensaver.didstart", "saver", true), ("com.apple.screensaver.didstop", "saver", false)].map { name, reason, starts in
-                DistributedNotificationCenter.default().addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated {
-                        if starts { self?.away.insert(reason) } else { self?.away.remove(reason) }
-                        self?.covers.forEach { $0.reset() }
-                        self?.update()
-                    }
-                }
-            }
         update()
     }
 
@@ -59,6 +48,15 @@ final class Hider {
                 self?.update()
             }
         }
+    }
+
+    /// System Settings ▸ Privacy & Security ▸ System & App Protection Override. Each app's details there have a Live
+    /// Activity switch. With it off, that app's activity only ever shows as the plain symbol in the menu bar.
+    private static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+
+    func openLiveActivitySettings() {
+        guard let url = Self.settingsURL else { return }
+        NSWorkspace.shared.open(url)
     }
 
     private func follow() {
@@ -79,16 +77,15 @@ final class Hider {
         follower = timer
     }
 
-    /// Shows macOS's own request, which adds Protectionless to the Accessibility list, and opens that list.
+    /// Shows macOS's own request, which adds Protectionless to the System & App Protection Override list, and opens that list.
     func requestAccess() {
         let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         guard !AXIsProcessTrustedWithOptions(options),
-              let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else { return }
+              let url = Self.settingsURL else { return }
         NSWorkspace.shared.open(url)
     }
 
     private func update() {
-        guard away.isEmpty else { return }
         let trusted = AXIsProcessTrusted()
         var items: [IconFinder.Icon] = []
         if trusted && isOn {
@@ -99,6 +96,8 @@ final class Hider {
                 return // A busy Mac can be slow to answer. Leave the covers where they are.
             }
         }
+        let isInIsland = items.contains { $0.form == .island }
+        items.removeAll { $0.form == .island }
         while covers.count < items.count { covers.append(CoverWindow()) }
         for (cover, item) in zip(covers, items) { cover.cover(item) }
         for cover in covers.dropFirst(items.count) where cover.isVisible { cover.remove() }
@@ -110,7 +109,7 @@ final class Hider {
             follow()
         }
 
-        let new: Status = !trusted ? .needsAccess : !isOn ? .off : items.isEmpty ? .waiting : .hiding
+        let new: Status = !trusted ? .needsAccess : !isOn ? .off : isInIsland ? .island : items.isEmpty ? .waiting : .hiding
         if new != status { status = new }
     }
 }
