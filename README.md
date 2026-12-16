@@ -57,3 +57,7 @@ Tools/release.sh --notarize --upload
 It builds, signs and notarizes the app and its DMG, copies the DMG into `~/Apps/beardfm.app`, signs it for Sparkle (key in
 the login keychain, account `protectionless`), updates `site/static/protectionless/appcast.xml`, and prints the
 `scripts/publish.sh` command that makes it live. Update the version and download links on the site's pages too.
+
+## License
+
+[MIT](LICENSE)
