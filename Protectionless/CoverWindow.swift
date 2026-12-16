@@ -8,6 +8,8 @@ import AppKit
 final class CoverWindow: NSWindow {
     private var icon: IconFinder.Icon?
     private var camera: CGRect?
+    /// Takes the clicks on the hidden spot. The cover itself can reach over other items, so it lets clicks through.
+    private let blocker = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
 
     init() {
         super.init(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: false)
@@ -18,6 +20,15 @@ final class CoverWindow: NSWindow {
         animationBehavior = .none
         collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         setAccessibilityElement(false)
+        ignoresMouseEvents = true
+        blocker.isOpaque = false
+        blocker.backgroundColor = NSColor(white: 0, alpha: 0.004) // Fully clear windows don't receive clicks.
+        blocker.hasShadow = false
+        blocker.isReleasedWhenClosed = false
+        blocker.animationBehavior = .none
+        blocker.hidesOnDeactivate = false
+        blocker.collectionBehavior = collectionBehavior
+        blocker.setAccessibilityElement(false)
         let view = NSView()
         view.wantsLayer = true
         contentView = view
@@ -34,10 +45,23 @@ final class CoverWindow: NSWindow {
             self.icon = icon
             self.camera = camera
             level = NSWindow.Level(max(icon.level + 1, Int(CGWindowLevelForKey(.assistiveTechHighWindow))))
+            blocker.level = level
             rebuild(icon, camera: camera)
         }
-        if !isVisible { orderFrontRegardless() }
+        if !isVisible {
+            orderFrontRegardless()
+            blocker.orderFrontRegardless()
+        }
     }
+
+    func remove() {
+        orderOut(nil)
+        blocker.orderOut(nil)
+        icon = nil
+    }
+
+    /// Draws everything again at the next `cover(_:)`.
+    func reset() { remove() }
 
     /// The part of the display taken up by the camera, in global coordinates with a top-left origin.
     private static func cameraArea(near icon: CGRect) -> CGRect? {
@@ -75,8 +99,20 @@ final class CoverWindow: NSWindow {
             before = 12
             after = 12
         }
-        let window = CGRect(x: hidden.minX - before, y: hidden.minY, width: before + hidden.width + after, height: hidden.height)
-        setFrame(NSRect(x: window.minX, y: primary.frame.height - window.maxY, width: window.width, height: window.height), display: false)
+        var window = CGRect(x: hidden.minX - before, y: hidden.minY, width: before + hidden.width + after, height: hidden.height)
+        // Best of all is one unbroken stretch of empty bar, as wide as the spot, from before all the items.
+        var stretch: CGRect?
+        if icon.form == .pill, let start = icon.itemsStart {
+            let source = CGRect(x: start - 4 - hidden.width, y: hidden.minY, width: hidden.width, height: hidden.height)
+            if source.maxX <= hidden.minX, source.minX > (NSScreen.screens.first { $0.frame.minX...$0.frame.maxX ~= hidden.midX }?.frame.minX ?? 0) + 200 {
+                stretch = source
+                window = window.union(source)
+            }
+        }
+        let spotX = hidden.minX - window.minX
+        func cocoa(_ r: CGRect) -> NSRect { NSRect(x: r.minX, y: primary.frame.height - r.maxY, width: r.width, height: r.height) }
+        blocker.setFrame(cocoa(hidden), display: true)
+        setFrame(cocoa(window), display: false)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -84,10 +120,11 @@ final class CoverWindow: NSWindow {
         root.sublayers?.forEach { $0.removeFromSuperlayer() }
         contentView?.subviews.forEach { $0.removeFromSuperview() }
         let size = window.size
-        let spot = CGRect(x: before, y: 0, width: hidden.width, height: size.height)
+        let spot = CGRect(x: spotX, y: 0, width: hidden.width, height: size.height)
+        if let wide = redrawAll(size) { root.addSublayer(wide) }
 
         guard icon.form == .capsule else {
-            if let copy = tiles(of: CGRect(x: 0, y: 0, width: before, height: size.height), over: spot, rightward: true) {
+            if let copy = tiles(of: CGRect(x: spotX - before, y: 0, width: before, height: size.height), over: spot, rightward: true) {
                 // Copy the bar from the left, and fade into a copy from the right near the end so both edges meet it.
                 if after >= 3, let end = tiles(of: CGRect(x: spot.maxX, y: 0, width: after, height: size.height), over: spot, rightward: false) {
                     root.addSublayer(end)
@@ -100,6 +137,9 @@ final class CoverWindow: NSWindow {
                     copy.mask = fade
                 }
                 root.addSublayer(copy)
+                if let stretch, let whole = moved(CGRect(x: stretch.minX - window.minX, y: 0, width: stretch.width, height: size.height), to: spot) {
+                    root.addSublayer(whole)
+                }
             } else {
                 blur(spot)
             }
@@ -150,6 +190,42 @@ final class CoverWindow: NSWindow {
         clip.masksToBounds = true
         clip.addSublayer(row)
         return clip
+    }
+
+    /// When only the icon changes, the window server redraws just that area. The patches being copied are then not part
+    /// of the drawing, and the copies show what is under them instead: the icon. Blurring needs the surroundings, so a
+    /// blurred layer in the same group, too faint to see, makes every redraw take in the whole window.
+    ///
+    /// This only shows on the live display. Screenshots redraw everything, so test it with a screen recording.
+    private func redrawAll(_ size: CGSize) -> CALayer? {
+        guard let layer = Self.backdrop(CGRect(origin: .zero, size: size)),
+              let type = NSClassFromString("CAFilter") as? NSObject.Type else { return nil }
+        let make = NSSelectorFromString("filterWithType:")
+        guard type.responds(to: make), let blur = type.perform(make, with: "gaussianBlur")?.takeUnretainedValue() as? NSObject else { return nil }
+        blur.setValue(max(25, size.width / 2), forKey: "inputRadius")
+        layer.filters = [blur]
+        layer.opacity = 0.004
+        return layer
+    }
+
+    /// Shows what is behind `source` over `spot`, fading out at both ends into the copies of the bar right beside it.
+    private func moved(_ source: CGRect, to spot: CGRect) -> CALayer? {
+        guard let sample = Self.backdrop(source) else { return nil }
+        // The first instance draws the source over itself. It has to be inside the mask for the second one to work.
+        let all = CGRect(x: 0, y: 0, width: spot.maxX, height: spot.height)
+        let pair = CAReplicatorLayer()
+        pair.frame = all
+        pair.instanceCount = 2
+        pair.instanceTransform = CATransform3DMakeTranslation(spot.minX - source.minX, 0, 0)
+        pair.addSublayer(sample)
+        let fade = CAGradientLayer()
+        fade.frame = all
+        fade.startPoint = CGPoint(x: 0, y: 0.5)
+        fade.endPoint = CGPoint(x: 1, y: 0.5)
+        fade.colors = [1, 1, 0, 0, 1, 1, 0].map { CGColor(gray: 0, alpha: $0) }
+        fade.locations = [0, source.maxX, source.maxX, spot.minX, spot.minX + 8, spot.maxX - 8, spot.maxX].map { NSNumber(value: $0 / all.width) }
+        pair.mask = fade
+        return pair
     }
 
     /// For a later macOS without the layer below: blur the spot instead. Less tidy, but still hidden.

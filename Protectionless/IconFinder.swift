@@ -16,6 +16,8 @@ enum IconFinder {
         var frame: CGRect
         /// How much empty menu bar there is on each side of it.
         var spaceBefore: CGFloat = 0, spaceAfter: CGFloat = 0
+        /// Where the empty stretch before every menu bar item ends, if this is known.
+        var itemsStart: CGFloat?
         /// The window level it is drawn at.
         var level: Int
     }
@@ -43,11 +45,13 @@ enum IconFinder {
         })
     }()
 
-    /// Every form of the icon that is on screen.
-    static func icons() -> [Icon] {
+    /// Every form of the icon that is on screen, or nil when the menu bar didn't answer in time.
+    static func icons() -> [Icon]? {
         #if DEBUG
         // "x y width height": pretend the camera capsule is there, to test its cover on a Mac without one.
-        if let test = debugRect("DebugPill") { return [Icon(form: .pill, frame: test, spaceBefore: 16, spaceAfter: 8, level: 1400)] }
+        if let test = debugRect("DebugPill") {
+            return [Icon(form: .pill, frame: test, spaceBefore: 16, spaceAfter: 8, itemsStart: test.minX - 62, level: 1400)]
+        }
         if let test = debugRect("DebugCapsule") { return [Icon(form: .capsule, frame: test, level: 1400)] }
         #endif
         let windows = screenWindows()
@@ -62,13 +66,16 @@ enum IconFinder {
         }
 
         let windowsOfAgent = agentWindows()
-        let pills = statusItems(of: menuBarAgentID).filter { isIcon($0) }.compactMap { frame($0) }.filter { isInBar($0) }.map { frame in
+        let items = statusItems(of: menuBarAgentID)
+        // There is always at least a clock or Control Center, so nothing at all means no answer.
+        guard !items.isEmpty else { return nil }
+        let pills = items.filter { isIcon($0) }.compactMap { frame($0) }.filter { isInBar($0) }.map { frame in
             // The menu bar's own window holds a slot for every item, whichever app it belongs to.
             let slots = windowsOfAgent.flatMap { children($0) }.compactMap { self.frame($0) }.filter { $0.width < 600 }
             let before = slots.map(\.maxX).filter { $0 <= frame.minX + 1 }.max()
             let after = slots.map(\.minX).filter { $0 >= frame.maxX - 1 }.min()
             return Icon(form: .pill, frame: frame, spaceBefore: before.map { frame.minX - $0 } ?? .infinity,
-                        spaceAfter: after.map { $0 - frame.maxX } ?? 0, level: level(at: frame))
+                        spaceAfter: after.map { $0 - frame.maxX } ?? 0, itemsStart: slots.map(\.minX).min(), level: level(at: frame))
         }
         // The capsule has its own window, apart from the one that spans the menu bar.
         let capsules = windowsOfAgent.filter { window in
@@ -207,7 +214,7 @@ enum IconFinder {
         lines.append("\nAXVisualSupportAgent items")
         statusItems(of: agentID).forEach { describe($0, depth: 0) }
         lines.append("\nFound")
-        lines += icons().map { "  \($0.form) \(text($0.frame)) space \($0.spaceBefore) \($0.spaceAfter) level \($0.level)" }
+        lines += (icons() ?? []).map { "  \($0.form) \(text($0.frame)) space \($0.spaceBefore) \($0.spaceAfter) level \($0.level)" }
         lines.append("\nCovers")
         for window in screenWindows() where window.owner == "Protectionless" && window.level >= Int(CGWindowLevelForKey(.assistiveTechHighWindow)) {
             lines.append("  level \(window.level) \(text(window.frame))")
