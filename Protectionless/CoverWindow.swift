@@ -18,7 +18,6 @@ final class CoverWindow: NSWindow {
         hasShadow = false
         isReleasedWhenClosed = false
         animationBehavior = .none
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
         setAccessibilityElement(false)
         ignoresMouseEvents = true
         blocker.isOpaque = false
@@ -28,7 +27,6 @@ final class CoverWindow: NSWindow {
         blocker.isReleasedWhenClosed = false
         blocker.animationBehavior = .none
         blocker.hidesOnDeactivate = false
-        blocker.collectionBehavior = collectionBehavior
         blocker.setAccessibilityElement(false)
         let view = NSView()
         view.wantsLayer = true
@@ -41,21 +39,30 @@ final class CoverWindow: NSWindow {
     override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 
     func cover(_ icon: IconFinder.Icon) {
-        let camera = icon.form == .capsule ? Self.cameraArea(near: icon.frame) : nil
+        let camera = icon.form == .camera ? Self.cameraArea(near: icon.frame) : nil
+        // Start over if the icon moves between the camera and the menu bar, as when a display is connected.
+        if let old = self.icon, (old.form == .camera) != (icon.form == .camera) { remove() }
         if icon != self.icon || camera != self.camera {
             self.icon = icon
             self.camera = camera
-            level = NSWindow.Level(max(icon.level + 1, Int(CGWindowLevelForKey(.assistiveTechHighWindow))))
+            level = icon.form == .camera ? NSWindow.Level(Int(CGWindowLevelForKey(.maximumWindow)))
+                : NSWindow.Level(max(icon.level + 1, Int(CGWindowLevelForKey(.assistiveTechHighWindow))))
             blocker.level = level
+            // Mission Control puts the menu bar items away, so the cover has to go with them. The camera area stays.
+            let inMissionControl: NSWindow.CollectionBehavior = icon.form == .camera ? .stationary : .transient
+            collectionBehavior = [.canJoinAllSpaces, inMissionControl, .ignoresCycle, .fullScreenAuxiliary]
+            blocker.collectionBehavior = collectionBehavior
             rebuild(icon, camera: camera)
         }
         if !isVisible {
             orderFrontRegardless()
             blocker.orderFrontRegardless()
+            if icon.form == .camera { TopLayer.raise([self, blocker]) }
         }
     }
 
     func remove() {
+        if icon?.form == .camera { TopLayer.lower([self, blocker]) }
         orderOut(nil)
         blocker.orderOut(nil)
         icon = nil
@@ -82,23 +89,15 @@ final class CoverWindow: NSWindow {
     // MARK: - Drawing
 
     private func rebuild(_ icon: IconFinder.Icon, camera: CGRect?) {
-        guard let primary = NSScreen.screens.first, let root = contentView?.layer else { return }
-        // What to hide, and how much of the bar before it (and, around the camera, after it) to copy.
-        var hidden = icon.frame, before: CGFloat, after: CGFloat = 0
-        switch icon.form {
-        case .pill:
-            hidden = hidden.insetBy(dx: -1, dy: -1)
-            before = min(26, max(4, icon.spaceBefore - 3))
-            after = min(26, max(0, icon.spaceAfter - 3))
-        case .symbol:
+        guard let root = contentView?.layer else { return }
+        if icon.form == .camera { return rebuildAtCamera(icon, camera: camera) }
+        // What to hide, and how much of the bar on each side of it to copy.
+        var hidden = icon.frame.insetBy(dx: -1, dy: -1)
+        var before = min(26, max(4, icon.spaceBefore - 3)), after = min(26, max(0, icon.spaceAfter - 3))
+        if icon.form == .symbol {
             // Status items touch each other, so use the empty margin inside this one.
-            before = 7
-            after = 7
-            hidden = hidden.insetBy(dx: 7, dy: 0)
-        case .capsule:
-            hidden = hidden.insetBy(dx: -3, dy: -2)
-            before = 12
-            after = 12
+            (before, after) = (7, 7)
+            hidden = icon.frame.insetBy(dx: 7, dy: 0)
         }
         var window = CGRect(x: hidden.minX - before, y: hidden.minY, width: before + hidden.width + after, height: hidden.height)
         // Best of all is one unbroken stretch of empty bar, as wide as the spot, from before all the items.
@@ -111,61 +110,120 @@ final class CoverWindow: NSWindow {
             }
         }
         let spotX = hidden.minX - window.minX
-        func cocoa(_ r: CGRect) -> NSRect { NSRect(x: r.minX, y: primary.frame.height - r.maxY, width: r.width, height: r.height) }
-        blocker.setFrame(cocoa(hidden), display: true)
-        setFrame(cocoa(window), display: false)
+        place(window, blocking: hidden)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
-        root.sublayers?.forEach { $0.removeFromSuperlayer() }
-        contentView?.subviews.forEach { $0.removeFromSuperview() }
+        clear()
         let size = window.size
         let spot = CGRect(x: spotX, y: 0, width: hidden.width, height: size.height)
         if let wide = redrawAll(size) { root.addSublayer(wide) }
 
-        guard icon.form == .capsule else {
-            if let copy = tiles(of: CGRect(x: spotX - before, y: 0, width: before, height: size.height), over: spot, rightward: true) {
-                // Copy the bar from the left, and fade into a copy from the right near the end so both edges meet it.
-                if after >= 3, let end = tiles(of: CGRect(x: spot.maxX, y: 0, width: after, height: size.height), over: spot, rightward: false) {
-                    root.addSublayer(end)
-                    let fade = CAGradientLayer()
-                    fade.frame = copy.bounds
-                    fade.startPoint = CGPoint(x: 0, y: 0.5)
-                    fade.endPoint = CGPoint(x: 1, y: 0.5)
-                    fade.colors = [CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 1), CGColor(gray: 0, alpha: 0)]
-                    fade.locations = [0, 0.5, 1]
-                    copy.mask = fade
-                }
-                root.addSublayer(copy)
-                if let stretch, let whole = moved(CGRect(x: stretch.minX - window.minX, y: 0, width: stretch.width, height: size.height), to: spot) {
-                    root.addSublayer(whole)
-                }
-            } else {
-                blur(spot)
-            }
+        guard let copy = tiles(of: CGRect(x: spotX - before, y: 0, width: before, height: size.height), over: spot, rightward: true) else {
+            blur(spot)
             return
         }
+        // Copy the bar from the left, and fade into a copy from the right near the end so both edges meet it.
+        if after >= 3, let end = tiles(of: CGRect(x: spot.maxX, y: 0, width: after, height: size.height), over: spot, rightward: false) {
+            root.addSublayer(end)
+            copy.mask = Self.gradient(copy.bounds, alphas: [1, 1, 0], at: [0, copy.bounds.midX, copy.bounds.maxX])
+        }
+        root.addSublayer(copy)
+        if let stretch, let whole = moved(CGRect(x: stretch.minX - window.minX, y: 0, width: stretch.width, height: size.height), to: spot) {
+            root.addSublayer(whole)
+        }
+    }
 
-        // Around the camera there is always a black capsule. Put back the bar on both sides of it, and redraw the
-        // capsule at the size of the camera area. If that area is unknown, blank the capsule and keep its size.
-        let drawn = CGRect(x: before + 3, y: 2, width: icon.frame.width, height: icon.frame.height)
-        var core = drawn
-        if let camera, camera.width < icon.frame.width, icon.frame.minX <= camera.minX, icon.frame.maxX >= camera.maxX {
-            core.origin.x = camera.minX - window.minX
-            core.size.width = camera.width
-            let left = CGRect(x: before, y: 0, width: core.midX - before, height: size.height)
-            let right = CGRect(x: core.midX, y: 0, width: spot.maxX - core.midX, height: size.height)
-            for copy in [tiles(of: CGRect(x: 0, y: 0, width: before, height: size.height), over: left, rightward: true),
-                         tiles(of: CGRect(x: spot.maxX, y: 0, width: after, height: size.height), over: right, rightward: false)] {
-                if let copy { root.addSublayer(copy) } else { core = drawn }
+    /// Around the camera the display always shows a black capsule, about 6 points wider than the camera area on each
+    /// side. With the icon alone, the capsule grows to fit it: put the bar back at both ends and redraw the capsule at
+    /// rest. With something else in the capsule, the icon is a bubble beside it: put the bar back there.
+    private func rebuildAtCamera(_ icon: IconFinder.Icon, camera: CGRect?) {
+        guard let root = contentView?.layer else { return }
+        let hidden = icon.frame.insetBy(dx: -3, dy: -3) // The capsule and bubble have a faint 2-point rim.
+        let isCapsule = camera.map { icon.frame.minX < $0.midX && icon.frame.maxX > $0.midX } ?? (icon.frame.width > 1.5 * icon.frame.height)
+        let rest = camera.map { CGRect(x: $0.minX - 6, y: icon.frame.minY, width: $0.width + 12, height: icon.frame.height) }
+
+        var spots = [hidden]
+        var capsule: CGRect?
+        if isCapsule {
+            if let rest, rest.width < icon.frame.width {
+                spots = [CGRect(x: hidden.minX, y: hidden.minY, width: rest.midX - hidden.minX, height: hidden.height),
+                         CGRect(x: rest.midX, y: hidden.minY, width: hidden.maxX - rest.midX, height: hidden.height)]
+                capsule = rest
+            } else {
+                spots = []
+                capsule = icon.frame // The camera's size is unknown: keep the capsule and only blank it.
             }
         }
-        let capsule = CALayer()
-        capsule.frame = core
-        capsule.backgroundColor = CGColor(gray: 0, alpha: 1)
-        capsule.cornerRadius = min(core.width, core.height) / 2
-        root.addSublayer(capsule)
+
+        // Copy bar from clear of everything around the camera, on the right if there is room before the menu bar items.
+        let width = spots.map(\.width).max() ?? 0
+        let taken = (icon.neighbours + [hidden] + (rest.map { [$0] } ?? [])).reduce(hidden) { $0.union($1) }
+        // Beside a capsule, skip the width of a bubble as well, in case there is one that wasn't reported.
+        let skip = isCapsule ? icon.frame.height + 14 : 4
+        let onRight = CGRect(x: taken.maxX + skip, y: hidden.minY, width: width, height: hidden.height)
+        let source = onRight.maxX + 2 <= icon.itemsAfter ? onRight : onRight.offsetBy(dx: taken.minX - 4 - onRight.maxX, dy: 0)
+
+        // A strip right beside each spot, for the edges, where nothing else is in the way.
+        let strip: CGFloat = isCapsule ? 4 : 10
+        func isFree(_ r: CGRect) -> Bool { r.maxX <= icon.itemsAfter && !(icon.neighbours + (rest.map { [$0] } ?? [])).contains { $0.insetBy(dx: -3, dy: 0).intersects(r) } }
+        let edges = spots.enumerated().map { index, spot -> (strip: CGRect, rightward: Bool)? in
+            let left = CGRect(x: spot.minX - strip, y: spot.minY, width: strip, height: spot.height)
+            let right = CGRect(x: spot.maxX, y: spot.minY, width: strip, height: spot.height)
+            if isCapsule { return index == 0 ? (isFree(left) ? (left, true) : nil) : (isFree(right) ? (right, false) : nil) }
+            return isFree(right) ? (right, false) : isFree(left) ? (left, true) : nil
+        }
+
+        let window = (spots + edges.compactMap { $0?.strip } + (spots.isEmpty ? [] : [source])).reduce(hidden) { $0.union($1) }
+        place(window, blocking: hidden)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        clear()
+        func local(_ r: CGRect) -> CGRect { r.offsetBy(dx: -window.minX, dy: -window.minY) }
+        if let wide = redrawAll(window.size) { root.addSublayer(wide) }
+        for (spot, edge) in zip(spots, edges) {
+            if let edge, let copy = tiles(of: local(edge.strip), over: local(spot), rightward: edge.rightward) { root.addSublayer(copy) }
+            let from = CGRect(x: source.minX, y: source.minY, width: spot.width, height: spot.height)
+            if let copy = moved(local(from), to: local(spot), fading: edge != nil) {
+                root.addSublayer(copy)
+            } else if edge == nil {
+                blur(local(spot))
+            }
+        }
+        if let capsule {
+            let layer = CALayer()
+            layer.frame = local(capsule)
+            layer.backgroundColor = CGColor(gray: 0, alpha: 1)
+            layer.cornerRadius = layer.frame.height / 2
+            root.addSublayer(layer)
+        }
+    }
+
+    // MARK: - Pieces
+
+    private func clear() {
+        contentView?.layer?.sublayers?.forEach { $0.removeFromSuperlayer() }
+        contentView?.subviews.forEach { $0.removeFromSuperview() }
+    }
+
+    /// Both rectangles are in global coordinates with a top-left origin.
+    private func place(_ window: CGRect, blocking hidden: CGRect) {
+        guard let primary = NSScreen.screens.first else { return }
+        func cocoa(_ r: CGRect) -> NSRect { NSRect(x: r.minX, y: primary.frame.height - r.maxY, width: r.width, height: r.height) }
+        blocker.setFrame(cocoa(hidden), display: true)
+        setFrame(cocoa(window), display: false)
+    }
+
+    private static func gradient(_ frame: CGRect, alphas: [CGFloat], at positions: [CGFloat]) -> CAGradientLayer {
+        let layer = CAGradientLayer()
+        layer.frame = frame
+        layer.startPoint = CGPoint(x: 0, y: 0.5)
+        layer.endPoint = CGPoint(x: 1, y: 0.5)
+        layer.colors = alphas.map { CGColor(gray: 0, alpha: $0) }
+        layer.locations = positions.map { NSNumber(value: ($0 - frame.minX) / frame.width) }
+        return layer
     }
 
     /// Fills `spot` with copies of `patch`, which touches it on the left (`rightward`) or on the right.
@@ -209,23 +267,21 @@ final class CoverWindow: NSWindow {
         return layer
     }
 
-    /// Shows what is behind `source` over `spot`, fading out at both ends into the copies of the bar right beside it.
-    private func moved(_ source: CGRect, to spot: CGRect) -> CALayer? {
+    /// Shows what is behind `source` over `spot`. With `fading`, both ends fade out over what is drawn below.
+    private func moved(_ source: CGRect, to spot: CGRect, fading: Bool = true) -> CALayer? {
         guard let sample = Self.backdrop(source) else { return nil }
         // The first instance draws the source over itself. It has to be inside the mask for the second one to work.
-        let all = CGRect(x: 0, y: 0, width: spot.maxX, height: spot.height)
+        let all = CGRect(x: 0, y: 0, width: max(source.maxX, spot.maxX), height: spot.height)
         let pair = CAReplicatorLayer()
         pair.frame = all
         pair.instanceCount = 2
         pair.instanceTransform = CATransform3DMakeTranslation(spot.minX - source.minX, 0, 0)
         pair.addSublayer(sample)
-        let fade = CAGradientLayer()
-        fade.frame = all
-        fade.startPoint = CGPoint(x: 0, y: 0.5)
-        fade.endPoint = CGPoint(x: 1, y: 0.5)
-        fade.colors = [1, 1, 0, 0, 1, 1, 0].map { CGColor(gray: 0, alpha: $0) }
-        fade.locations = [0, source.maxX, source.maxX, spot.minX, spot.minX + 8, spot.maxX - 8, spot.maxX].map { NSNumber(value: $0 / all.width) }
-        pair.mask = fade
+        let edge: CGFloat = fading ? min(8, spot.width / 3) : 0
+        let spotStops: [(CGFloat, CGFloat)] = [(0, spot.minX), (1, spot.minX + edge), (1, spot.maxX - edge), (0, spot.maxX)]
+        let sourceStops: [(CGFloat, CGFloat)] = [(0, source.minX), (1, source.minX), (1, source.maxX), (0, source.maxX)]
+        let stops = source.minX < spot.minX ? sourceStops + spotStops : spotStops + sourceStops
+        pair.mask = Self.gradient(all, alphas: stops.map(\.0), at: stops.map(\.1))
         return pair
     }
 

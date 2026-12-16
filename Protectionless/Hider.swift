@@ -23,6 +23,8 @@ final class Hider {
     @ObservationIgnored private var follower: Timer?
     @ObservationIgnored private var followUntil = Date.distantPast
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
+    /// The lock screen and screen saver, when they are up. A cover on the top layer would show over them.
+    @ObservationIgnored private var away: Set<String> = []
 
     func start() {
         // macOS sends no notice when menu bar items move, so look for them a few times a second.
@@ -37,6 +39,16 @@ final class Hider {
         observers = [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.activeSpaceDidChangeNotification]
             .map { redraw(on: $0, from: workspace) }
             + [redraw(on: NSApplication.didChangeScreenParametersNotification, from: .default)]
+            + [("com.apple.screenIsLocked", "lock", true), ("com.apple.screenIsUnlocked", "lock", false),
+               ("com.apple.screensaver.didstart", "saver", true), ("com.apple.screensaver.didstop", "saver", false)].map { name, reason, starts in
+                DistributedNotificationCenter.default().addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        if starts { self?.away.insert(reason) } else { self?.away.remove(reason) }
+                        self?.covers.forEach { $0.reset() }
+                        self?.update()
+                    }
+                }
+            }
         update()
     }
 
@@ -76,6 +88,7 @@ final class Hider {
     }
 
     private func update() {
+        guard away.isEmpty else { return }
         let trusted = AXIsProcessTrusted()
         var items: [IconFinder.Icon] = []
         if trusted && isOn {

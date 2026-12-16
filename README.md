@@ -11,7 +11,11 @@ It is a direct download from [beard.fm/app/protectionless](https://beard.fm/app/
   stack symbol that is a status item of `AXVisualSupportAgent`.
 - `CoverWindow` puts a window over it. The macOS 27 menu bar is see-through, so no fixed colour would match. The window
   server takes a stretch of empty bar from before all the icons, as wide as the spot, and blends its ends into mirrored
-  copies of the bar right beside the icon. Around the camera it also redraws the black capsule at the size of the camera area. The app never receives those pixels, so it needs no Screen Recording access.
+  copies of the bar right beside the icon. Around the camera it also redraws the black capsule at its resting size, the
+  camera area plus 6 points on each side.
+- `TopLayer` is for that camera area. macOS draws it on a layer above every normal window, so the cover goes into a space
+  of its own with the highest level (private SkyLight calls, looked up by name). Covers are put away on the lock screen and
+  the screen saver, where they would show on top. The app never receives those pixels, so it needs no Screen Recording access.
 - `Hider` looks for the icon five times a second, moves the cover with it, and takes it away when the icon or the menu
   bar goes (full screen, auto-hide).
 
@@ -32,8 +36,6 @@ while the icon keeps changing.
 
 - Reading the menu bar counts as controlling the Mac, so Protectionless itself is one of the apps the icon lists.
 - A sharp line in the wallpaper right behind the icon gets a visible break.
-- The camera capsule was built from a mock-up: check it on a real MacBook (Copy Diagnostics in the app's window).
-- Multiple displays have not been tested.
 
 ## Building
 
@@ -42,7 +44,7 @@ xcodebuild -project Protectionless.xcodeproj -scheme Protectionless -configurati
 ```
 
 Debug builds accept `-DebugAgentBundleID <id>`, which treats that app's status item as the plain symbol;
-`-DebugPill`, `-DebugCapsule` and `-DebugCamera "x y width height"`, which place a pretend icon; and `-DebugPrint`, which
+`-DebugPill`, `-DebugCapsule`, `-DebugNeighbour` and `-DebugCamera "x y width height"`, which place a pretend icon; and `-DebugPrint`, which
 prints the diagnostics and quits.
 
 ## Releasing
