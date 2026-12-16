@@ -19,6 +19,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var window: NSWindow = makeWindow()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        if CommandLine.arguments.contains("-DebugPrint") { print(IconFinder.diagnostics()); exit(0) }
+        #endif
         NSApp.mainMenu = makeMenu()
         hider.start()
         if !launchedAtLogin || hider.status == .needsAccess { showWindow() }

@@ -3,11 +3,27 @@ import ApplicationServices
 
 /// Finds the System & App Protection Override icon in the menu bar through the Accessibility API.
 ///
-/// macOS shows it in one of two forms: a Live Activity pill hosted by MenuBarAgent, or, when its Live Activity
-/// is turned off, a plain stack symbol that is a status item of AXVisualSupportAgent itself.
+/// macOS shows it in one of three forms:
+/// - a Live Activity pill among the menu bar items, hosted by MenuBarAgent;
+/// - on a Mac with a camera in its display, that activity in the black capsule around the camera, which is a
+///   window of MenuBarAgent;
+/// - with its Live Activity turned off, a plain stack symbol: a status item of AXVisualSupportAgent itself.
 enum IconFinder {
+    struct Icon: Equatable {
+        enum Form: Equatable { case pill, capsule, symbol }
+        var form: Form
+        /// In global coordinates with a top-left origin, like every rectangle here.
+        var frame: CGRect
+        /// How much empty menu bar there is on each side of it.
+        var spaceBefore: CGFloat = 0, spaceAfter: CGFloat = 0
+        /// The window level it is drawn at.
+        var level: Int
+    }
+
     private static let menuBarAgentID = "com.apple.MenuBarAgent"
     private static let systemAgentID = "com.apple.accessibility.AXVisualSupportAgent"
+    private static let pillPrefix = "live-activity-pill-"
+    private static let englishLabel = "System & App Protection Override"
 
     /// The agent that owns the plain symbol. Debug builds can point this at a stand-in app for testing.
     private static let agentID: String = {
@@ -27,38 +43,108 @@ enum IconFinder {
         })
     }()
 
-    /// Frames of every form on screen, in global coordinates with a top-left origin.
-    static func frames() -> [CGRect] {
-        let pills = statusItems(of: menuBarAgentID).filter {
-            string($0, kAXIdentifierAttribute) == "live-activity-pill-" + systemAgentID
-        }
-        let symbols = statusItems(of: agentID).filter {
-            let item = $0
-            let labels = [kAXDescriptionAttribute, kAXTitleAttribute].compactMap { string(item, $0) }.filter { !$0.isEmpty }
-            return labels.isEmpty || labels.contains { symbolLabels.contains($0) || $0.hasPrefix("System & App Protection Override") }
-        }
-        let frames = (pills + symbols).compactMap { frame($0) }
-        guard !frames.isEmpty else { return [] }
+    /// Every form of the icon that is on screen.
+    static func icons() -> [Icon] {
+        #if DEBUG
+        // "x y width height": pretend the camera capsule is there, to test its cover on a Mac without one.
+        if let test = debugRect("DebugPill") { return [Icon(form: .pill, frame: test, spaceBefore: 16, spaceAfter: 8, level: 1400)] }
+        if let test = debugRect("DebugCapsule") { return [Icon(form: .capsule, frame: test, level: 1400)] }
+        #endif
+        let windows = screenWindows()
         // Full-screen apps and auto-hide take the menu bar off screen, but its items keep reporting a position.
-        let bars = visibleMenuBars()
-        return frames.filter { frame in bars.contains { $0.contains(CGPoint(x: frame.midX, y: frame.midY)) } }
+        let bars = windows.filter { $0.level == Int(CGWindowLevelForKey(.mainMenuWindow)) }
+        func isInBar(_ frame: CGRect) -> Bool { bars.contains { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) } }
+        func level(at frame: CGRect) -> Int {
+            windows.filter { $0.owner == "MenuBarAgent" && $0.frame.intersects(frame) }.map(\.level).max() ?? 0
+        }
+
+        let windowsOfAgent = agentWindows()
+        let pills = statusItems(of: menuBarAgentID).filter { isIcon($0) }.compactMap { frame($0) }.filter { isInBar($0) }.map { frame in
+            // The menu bar's own window holds a slot for every item, whichever app it belongs to.
+            let slots = windowsOfAgent.flatMap { children($0) }.compactMap { self.frame($0) }.filter { $0.width < 600 }
+            let before = slots.map(\.maxX).filter { $0 <= frame.minX + 1 }.max()
+            let after = slots.map(\.minX).filter { $0 >= frame.maxX - 1 }.min()
+            return Icon(form: .pill, frame: frame, spaceBefore: before.map { frame.minX - $0 } ?? .infinity,
+                        spaceAfter: after.map { $0 - frame.maxX } ?? 0, level: level(at: frame))
+        }
+        // The capsule has its own window, apart from the one that spans the menu bar.
+        let capsules = windowsOfAgent.filter { window in
+            string(window, kAXIdentifierAttribute) == "ax-center-hud-window"
+                || !bars.contains { $0.frame.width == self.frame(window)?.width }
+        }.flatMap { find(in: $0, depth: 0) }.compactMap { frame($0) }
+            // The opened list is the same element, only taller. Leave that alone.
+            .filter { capsule in capsule.height <= 60 && !pills.contains { $0.frame.intersects(capsule) } }
+            .map { Icon(form: .capsule, frame: $0, level: level(at: $0)) }
+        let symbols = statusItems(of: agentID).filter {
+            let labels = labels($0)
+            return labels.isEmpty || labels.contains(where: { isLabel($0) })
+        }.compactMap { frame($0) }.filter { isInBar($0) }.map { Icon(form: .symbol, frame: $0, level: level(at: $0)) }
+        return pills + capsules + symbols
     }
 
-    private static func visibleMenuBars() -> [CGRect] {
+    #if DEBUG
+    static func debugRect(_ key: String) -> CGRect? {
+        guard let n = UserDefaults.standard.string(forKey: key)?.split(separator: " ").compactMap({ Double($0) }), n.count == 4 else { return nil }
+        return CGRect(x: n[0], y: n[1], width: n[2], height: n[3])
+    }
+    #endif
+
+    // MARK: - Matching
+
+    private static func isIcon(_ element: AXUIElement) -> Bool {
+        string(element, kAXIdentifierAttribute) == pillPrefix + systemAgentID || labels(element).contains(where: { isLabel($0) })
+    }
+
+    private static func isLabel(_ label: String) -> Bool { symbolLabels.contains(label) || label.hasPrefix(englishLabel) }
+
+    private static func labels(_ element: AXUIElement) -> [String] {
+        [kAXDescriptionAttribute, kAXTitleAttribute].compactMap { string(element, $0) }.filter { !$0.isEmpty }
+    }
+
+    /// The outermost matching elements inside `element`.
+    private static func find(in element: AXUIElement, depth: Int) -> [AXUIElement] {
+        if isIcon(element) { return [element] }
+        guard depth < 8 else { return [] }
+        return children(element).flatMap { find(in: $0, depth: depth + 1) }
+    }
+
+    // MARK: - Reading the screen
+
+    private struct Window { var owner: String, level: Int, frame: CGRect }
+
+    private static func screenWindows() -> [Window] {
         let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
         return windows.compactMap { window in
-            guard window[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.mainMenuWindow)),
-                  let bounds = window[kCGWindowBounds as String] as? NSDictionary else { return nil }
-            return CGRect(dictionaryRepresentation: bounds)
+            guard let level = window[kCGWindowLayer as String] as? Int,
+                  let bounds = window[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            return Window(owner: window[kCGWindowOwnerName as String] as? String ?? "", level: level, frame: frame)
         }
+    }
+
+    private static func menuBarAgents() -> [AXUIElement] {
+        NSRunningApplication.runningApplications(withBundleIdentifier: menuBarAgentID).map { element(for: $0) }
+    }
+
+    private static func element(for app: NSRunningApplication) -> AXUIElement {
+        let element = AXUIElementCreateApplication(app.processIdentifier)
+        AXUIElementSetMessagingTimeout(element, 0.25)
+        return element
+    }
+
+    /// MenuBarAgent's windows: the menu bar's items and, on some Macs, the capsule around the camera.
+    private static func agentWindows() -> [AXUIElement] {
+        menuBarAgents().flatMap { value($0, kAXWindowsAttribute) as? [AXUIElement] ?? [] }
+    }
+
+    private static func children(_ element: AXUIElement) -> [AXUIElement] {
+        value(element, kAXChildrenAttribute) as? [AXUIElement] ?? []
     }
 
     private static func statusItems(of bundleID: String) -> [AXUIElement] {
         NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).flatMap { app -> [AXUIElement] in
-            let element = AXUIElementCreateApplication(app.processIdentifier)
-            AXUIElementSetMessagingTimeout(element, 0.25)
-            guard let bar = value(element, kAXExtrasMenuBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID() else { return [] }
-            return value(bar as! AXUIElement, kAXChildrenAttribute) as? [AXUIElement] ?? []
+            guard let bar = value(element(for: app), kAXExtrasMenuBarAttribute), CFGetTypeID(bar) == AXUIElementGetTypeID() else { return [] }
+            return children(bar as! AXUIElement)
         }
     }
 
@@ -74,5 +160,38 @@ enum IconFinder {
         var rect = CGRect.zero
         guard AXValueGetValue(value as! AXValue, .cgRect, &rect), rect.width > 0, rect.height > 0 else { return nil }
         return rect
+    }
+
+    // MARK: - Diagnostics
+
+    /// Where macOS puts the icon on this Mac, for support. Other apps' names and labels are left out.
+    static func diagnostics() -> String {
+        func text(_ r: CGRect) -> String { String(format: "(%.1f, %.1f, %.1f x %.1f)", r.minX, r.minY, r.width, r.height) }
+        var lines: [String] = []
+        for screen in NSScreen.screens {
+            lines.append("Screen \(text(screen.frame)) scale \(screen.backingScaleFactor) safe top \(screen.safeAreaInsets.top)"
+                + " left \(screen.auxiliaryTopLeftArea.map(text) ?? "-") right \(screen.auxiliaryTopRightArea.map(text) ?? "-")")
+        }
+        lines.append("\nMenu bar windows")
+        for window in screenWindows() where window.owner == "MenuBarAgent" || window.level == Int(CGWindowLevelForKey(.mainMenuWindow)) {
+            lines.append("  \(window.owner) level \(window.level) \(text(window.frame))")
+        }
+        func describe(_ element: AXUIElement, depth: Int) {
+            var id = string(element, kAXIdentifierAttribute) ?? "-"
+            if id.hasPrefix(pillPrefix), id != pillPrefix + systemAgentID { id = pillPrefix + "(other)" }
+            else if id.contains("."), !id.contains(systemAgentID) { id = "(other)" }
+            let label = labels(element).isEmpty ? "-" : labels(element).contains(where: { isLabel($0) }) ? "ICON" : "(other)"
+            lines.append(String(repeating: "  ", count: depth + 1) + "\(string(element, kAXRoleAttribute) ?? "?") id \(id) label \(label) \(frame(element).map(text) ?? "-")")
+            if depth < 8 { children(element).prefix(40).forEach { describe($0, depth: depth + 1) } }
+        }
+        lines.append("\nMenuBarAgent windows")
+        agentWindows().forEach { describe($0, depth: 0) }
+        lines.append("\nMenuBarAgent items")
+        statusItems(of: menuBarAgentID).forEach { describe($0, depth: 0) }
+        lines.append("\nAXVisualSupportAgent items")
+        statusItems(of: agentID).forEach { describe($0, depth: 0) }
+        lines.append("\nFound")
+        lines += icons().map { "  \($0.form) \(text($0.frame)) space \($0.spaceBefore) \($0.spaceAfter) level \($0.level)" }
+        return lines.joined(separator: "\n")
     }
 }

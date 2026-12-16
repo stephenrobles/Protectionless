@@ -6,6 +6,17 @@ struct ContentView: View {
     @Environment(AppUpdater.self) private var updater
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
 
+    @State private var copied = false
+
+    private func copyDiagnostics() {
+        var model = [CChar](repeating: 0, count: 64), size = model.count
+        sysctlbyname("hw.model", &model, &size, nil, 0)
+        let text = "Protectionless \(version), macOS \(ProcessInfo.processInfo.operatingSystemVersionString), \(String(cString: model))\n"
+            + IconFinder.diagnostics()
+        NSPasteboard.general.clearContents()
+        copied = NSPasteboard.general.setString(text, forType: .string)
+    }
+
     private var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
 
     var body: some View {
@@ -36,7 +47,7 @@ struct ContentView: View {
             Section {
                 Toggle(isOn: $hider.isOn) {
                     Text("Hide the icon")
-                    Text("While it's hidden, the menu bar won't show you when an app is controlling your Mac.")
+                    Text("While it's hidden, the menu bar won't show you when an app is controlling your Mac. Protectionless counts as one of those apps, since it has to look for the icon.")
                 }
                 Toggle("Open at login", isOn: $launchAtLogin)
                     .onChange(of: launchAtLogin) { _, enabled in
@@ -54,6 +65,16 @@ struct ContentView: View {
                 LabeledContent("Version \(version)") {
                     Button("Check Now") { updater.checkForUpdates() }
                         .disabled(!updater.canCheckForUpdates)
+                }
+            }
+
+            Section {
+                LabeledContent {
+                    Button(copied ? "Copied" : "Copy Diagnostics") { copyDiagnostics() }
+                        .disabled(hider.status == .needsAccess)
+                } label: {
+                    Text("Still seeing the icon?")
+                    Text("Copy details about where macOS puts it on this Mac, then paste them into a message to beard.fm support. Nothing is sent on its own.")
                 }
             }
 

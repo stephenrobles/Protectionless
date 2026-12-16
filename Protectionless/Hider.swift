@@ -40,7 +40,7 @@ final class Hider {
 
     private func update() {
         let trusted = AXIsProcessTrusted()
-        let items = trusted && isOn ? IconFinder.frames() : []
+        let items = trusted && isOn ? IconFinder.icons() : []
         while covers.count < items.count { covers.append(CoverWindow()) }
         for (cover, item) in zip(covers, items) { cover.cover(item) }
         for cover in covers.dropFirst(items.count) where cover.isVisible { cover.orderOut(nil) }
