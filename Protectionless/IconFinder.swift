@@ -55,7 +55,10 @@ enum IconFinder {
         let bars = windows.filter { $0.level == Int(CGWindowLevelForKey(.mainMenuWindow)) }
         func isInBar(_ frame: CGRect) -> Bool { bars.contains { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) } }
         func level(at frame: CGRect) -> Int {
-            windows.filter { $0.owner == "MenuBarAgent" && $0.frame.intersects(frame) }.map(\.level).max() ?? 0
+            // The window server draws some of the menu bar itself. Leave out its topmost windows: the privacy dots
+            // and the pointer.
+            windows.filter { isSystem($0) && $0.level < topmostLevel && $0.frame.height < 200 && $0.frame.intersects(frame) }
+                .map(\.level).max() ?? 0
         }
 
         let windowsOfAgent = agentWindows()
@@ -104,13 +107,22 @@ enum IconFinder {
     /// The outermost matching elements inside `element`.
     private static func find(in element: AXUIElement, depth: Int) -> [AXUIElement] {
         if isIcon(element) { return [element] }
-        guard depth < 8 else { return [] }
+        guard depth < 8, !belongsToAnotherApp(element) else { return [] }
         return children(element).flatMap { find(in: $0, depth: depth + 1) }
+    }
+
+    /// The menu bar's window holds other apps' status items, and through them those apps' entire menus. Never go in.
+    private static func belongsToAnotherApp(_ element: AXUIElement) -> Bool {
+        [kAXApplicationRole, kAXMenuBarRole, kAXMenuRole].contains(string(element, kAXRoleAttribute) ?? "")
     }
 
     // MARK: - Reading the screen
 
     private struct Window { var owner: String, level: Int, frame: CGRect }
+
+    private static let topmostLevel = Int(CGWindowLevelForKey(.maximumWindow)) - 1
+
+    private static func isSystem(_ window: Window) -> Bool { ["MenuBarAgent", "Window Server"].contains(window.owner) }
 
     private static func screenWindows() -> [Window] {
         let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
@@ -164,7 +176,7 @@ enum IconFinder {
 
     // MARK: - Diagnostics
 
-    /// Where macOS puts the icon on this Mac, for support. Other apps' names and labels are left out.
+    /// Where macOS puts the icon on this Mac, for support. Everything that belongs to another app is left out.
     static func diagnostics() -> String {
         func text(_ r: CGRect) -> String { String(format: "(%.1f, %.1f, %.1f x %.1f)", r.minX, r.minY, r.width, r.height) }
         var lines: [String] = []
@@ -173,16 +185,20 @@ enum IconFinder {
                 + " left \(screen.auxiliaryTopLeftArea.map(text) ?? "-") right \(screen.auxiliaryTopRightArea.map(text) ?? "-")")
         }
         lines.append("\nMenu bar windows")
-        for window in screenWindows() where window.owner == "MenuBarAgent" || window.level == Int(CGWindowLevelForKey(.mainMenuWindow)) {
+        for window in screenWindows() where isSystem(window) && window.frame.minY < 60 && window.frame.height < 200 {
             lines.append("  \(window.owner) level \(window.level) \(text(window.frame))")
         }
+        // Only identifiers known to be the system's own are printed; an app's can name the app.
         func describe(_ element: AXUIElement, depth: Int) {
-            var id = string(element, kAXIdentifierAttribute) ?? "-"
-            if id.hasPrefix(pillPrefix), id != pillPrefix + systemAgentID { id = pillPrefix + "(other)" }
-            else if id.contains("."), !id.contains(systemAgentID) { id = "(other)" }
-            let label = labels(element).isEmpty ? "-" : labels(element).contains(where: { isLabel($0) }) ? "ICON" : "(other)"
-            lines.append(String(repeating: "  ", count: depth + 1) + "\(string(element, kAXRoleAttribute) ?? "?") id \(id) label \(label) \(frame(element).map(text) ?? "-")")
-            if depth < 8 { children(element).prefix(40).forEach { describe($0, depth: depth + 1) } }
+            let isWindow = string(element, kAXRoleAttribute) == kAXWindowRole
+            let found = isIcon(element)
+            if isWindow || found {
+                let id = string(element, kAXIdentifierAttribute)
+                let known = id.map { $0 == "ax-center-hud-window" || $0 == pillPrefix + systemAgentID } ?? false
+                lines.append(String(repeating: "  ", count: depth + 1) + "\(isWindow ? "Window" : "ICON") id \(known ? id! : id == nil ? "-" : "(other)") \(frame(element).map(text) ?? "-")")
+            }
+            guard depth < 8, !belongsToAnotherApp(element) else { return }
+            children(element).prefix(60).forEach { describe($0, depth: depth + 1) }
         }
         lines.append("\nMenuBarAgent windows")
         agentWindows().forEach { describe($0, depth: 0) }
@@ -192,6 +208,10 @@ enum IconFinder {
         statusItems(of: agentID).forEach { describe($0, depth: 0) }
         lines.append("\nFound")
         lines += icons().map { "  \($0.form) \(text($0.frame)) space \($0.spaceBefore) \($0.spaceAfter) level \($0.level)" }
+        lines.append("\nCovers")
+        for window in screenWindows() where window.owner == "Protectionless" && window.level >= Int(CGWindowLevelForKey(.assistiveTechHighWindow)) {
+            lines.append("  level \(window.level) \(text(window.frame))")
+        }
         return lines.joined(separator: "\n")
     }
 }
