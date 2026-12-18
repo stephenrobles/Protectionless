@@ -40,13 +40,19 @@ enum IconFinder {
         return systemAgentID
     }()
 
-    /// The symbol's accessibility labels in the Mac's own language, read from the agent.
-    private static let symbolLabels: Set<String> = {
+    /// The symbol's accessibility labels in every language, read from the agent.
+    ///
+    /// The agent labels it in the Mac's language, but a plain lookup would give the label in a language this app
+    /// has, which is only English. So take every language the agent has.
+    static let symbolLabels: Set<String> = {
         let path = "/System/Library/PrivateFrameworks/UniversalAccess.framework/Versions/A/Resources/AXVisualSupportAgent.app"
         guard let bundle = Bundle(path: path) else { return [] }
-        return Set(["liveActivity.a11y.symbol", "menuExtra.a11y.recentActivity"].compactMap { key in
-            let label = bundle.localizedString(forKey: key, value: nil, table: nil)
-            return label == key ? nil : label
+        return Set(bundle.localizations.flatMap { language in
+            ["liveActivity.a11y.symbol", "menuExtra.a11y.recentActivity"].compactMap { key in
+                let label = bundle.localizedString(forKey: key, value: nil, table: nil,
+                                                   localizations: [Locale.Language(identifier: language)])
+                return label == key || label.isEmpty ? nil : label
+            }
         })
     }()
 
@@ -126,7 +132,7 @@ enum IconFinder {
         string(element, kAXIdentifierAttribute) == pillPrefix + systemAgentID || labels(element).contains(where: { isLabel($0) })
     }
 
-    private static func isLabel(_ label: String) -> Bool { symbolLabels.contains(label) || label.hasPrefix(englishLabel) }
+    static func isLabel(_ label: String) -> Bool { symbolLabels.contains(label) || label.hasPrefix(englishLabel) }
 
     private static func labels(_ element: AXUIElement) -> [String] {
         [kAXDescriptionAttribute, kAXTitleAttribute].compactMap { string(element, $0) }.filter { !$0.isEmpty }
@@ -189,9 +195,12 @@ enum IconFinder {
         NSRunningApplication.runningApplications(withBundleIdentifier: menuBarAgentID).map { element(for: $0) }
     }
 
+    /// How long to wait for an app to answer. Kept short because the menu bar is read several times a second.
+    private static var timeout: Float = 0.25
+
     private static func element(for app: NSRunningApplication) -> AXUIElement {
         let element = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetMessagingTimeout(element, 0.25)
+        AXUIElementSetMessagingTimeout(element, timeout)
         return element
     }
 
@@ -227,10 +236,19 @@ enum IconFinder {
 
     // MARK: - Diagnostics
 
-    /// Where macOS puts the icon on this Mac, for support. Everything that belongs to another app is left out.
-    static func diagnostics() -> String {
+    /// Where macOS puts the icon on this Mac, for support. Everything that belongs to another app is left out:
+    /// only counts, frames and the system's own identifiers and labels are printed.
+    static func diagnostics(status: String) -> String {
         func text(_ r: CGRect) -> String { String(format: "(%.1f, %.1f, %.1f x %.1f)", r.minX, r.minY, r.width, r.height) }
-        var lines: [String] = []
+        // Wait longer than usual, so a slow answer shows up as slow rather than as nothing.
+        let usual = timeout
+        timeout = 1
+        defer { timeout = usual }
+
+        var lines = [
+            "Accessibility \(AXIsProcessTrusted() ? "allowed" : "not allowed"), status \(status)",
+            "Language \(Locale.preferredLanguages.prefix(3).joined(separator: ", ")), icon labels known in \(symbolLabels.count) forms",
+        ]
         for screen in NSScreen.screens {
             lines.append("Screen \(text(screen.frame)) scale \(screen.backingScaleFactor) safe top \(screen.safeAreaInsets.top)"
                 + " left \(screen.auxiliaryTopLeftArea.map(text) ?? "-") right \(screen.auxiliaryTopRightArea.map(text) ?? "-")")
@@ -239,30 +257,83 @@ enum IconFinder {
         for window in screenWindows() where isSystem(window) && window.frame.minY < 60 && window.frame.height < 200 {
             lines.append("  \(window.owner) level \(window.level) \(text(window.frame))")
         }
+
+        /// Reads an attribute and says how it went: how many came back, or why nothing did, and how long it took.
+        func read(_ element: AXUIElement, _ name: String) -> (value: CFTypeRef?, note: String) {
+            var value: CFTypeRef?
+            let start = Date.now
+            let error = AXUIElementCopyAttributeValue(element, name as CFString, &value)
+            let time = String(format: "%.0f ms", Date.now.timeIntervalSince(start) * 1000)
+            guard error == .success else { return (nil, "\(describe(error)) (\(time))") }
+            let count = (value as? [AXUIElement]).map { "\($0.count)" } ?? "1"
+            return (value, "\(count) (\(time))")
+        }
         // Only identifiers known to be the system's own are printed; an app's can name the app.
-        func describe(_ element: AXUIElement, depth: Int) {
+        func tree(_ element: AXUIElement, depth: Int) {
             let isWindow = string(element, kAXRoleAttribute) == kAXWindowRole
             let found = isIcon(element)
             if isWindow || found {
                 let id = string(element, kAXIdentifierAttribute)
                 let known = id.map { $0 == "ax-center-hud-window" || $0 == pillPrefix + systemAgentID } ?? false
-                lines.append(String(repeating: "  ", count: depth + 1) + "\(isWindow ? "Window" : "ICON") id \(known ? id! : id == nil ? "-" : "(other)") \(frame(element).map(text) ?? "-")")
+                let slots = isWindow ? " slots \(children(element).count)" : ""
+                lines.append(String(repeating: "  ", count: depth + 2) + "\(isWindow ? "Window" : "ICON") id \(known ? id! : id == nil ? "-" : "(other)") \(frame(element).map(text) ?? "-")\(slots)")
             }
             guard depth < 8, !belongsToAnotherApp(element) else { return }
-            children(element).prefix(60).forEach { describe($0, depth: depth + 1) }
+            children(element).prefix(60).forEach { tree($0, depth: depth + 1) }
         }
-        lines.append("\nMenuBarAgent windows")
-        agentWindows().forEach { describe($0, depth: 0) }
-        lines.append("\nMenuBarAgent items")
-        statusItems(of: menuBarAgentID).forEach { describe($0, depth: 0) }
-        lines.append("\nAXVisualSupportAgent items")
-        statusItems(of: agentID).forEach { describe($0, depth: 0) }
+        func items(of app: AXUIElement) -> [AXUIElement] {
+            let (bar, note) = read(app, kAXExtrasMenuBarAttribute)
+            guard let bar, CFGetTypeID(bar) == AXUIElementGetTypeID() else {
+                lines.append("  items: \(note)")
+                return []
+            }
+            let (list, listNote) = read(bar as! AXUIElement, kAXChildrenAttribute)
+            lines.append("  items: \(listNote)")
+            return list as? [AXUIElement] ?? []
+        }
+
+        let menuBarAgents = NSRunningApplication.runningApplications(withBundleIdentifier: menuBarAgentID)
+        lines.append("\nMenuBarAgent: \(menuBarAgents.isEmpty ? "not running" : "running")")
+        for app in menuBarAgents.map({ element(for: $0) }) {
+            let (windows, note) = read(app, kAXWindowsAttribute)
+            lines.append("  windows: \(note)")
+            (windows as? [AXUIElement] ?? []).forEach { tree($0, depth: 0) }
+            items(of: app).forEach { tree($0, depth: 0) }
+        }
+        let agents = NSRunningApplication.runningApplications(withBundleIdentifier: agentID)
+        lines.append("\nAXVisualSupportAgent: \(agents.isEmpty ? "not running" : "running")")
+        for app in agents.map({ element(for: $0) }) {
+            // The agent is part of macOS, so its own labels can be printed.
+            for item in items(of: app) {
+                let labels = labels(item)
+                let matches = labels.isEmpty || labels.contains(where: { isLabel($0) })
+                lines.append("    item \(frame(item).map(text) ?? "-") \(matches ? "matches" : "doesn't match"): \(labels.map { "\"\($0)\"" }.joined(separator: ", "))")
+            }
+        }
+
         lines.append("\nFound")
-        lines += (icons() ?? []).map { "  \($0.form) \(text($0.frame)) space \($0.spaceBefore) \($0.spaceAfter) level \($0.level)" }
+        if let icons = icons() {
+            if icons.isEmpty { lines.append("  nothing") }
+            lines += icons.map { "  \($0.form) \(text($0.frame)) space \($0.spaceBefore) \($0.spaceAfter) level \($0.level)" }
+        } else {
+            lines.append("  no answer from the menu bar")
+        }
         lines.append("\nCovers")
         for window in screenWindows() where window.owner == "Protectionless" && window.level >= Int(CGWindowLevelForKey(.assistiveTechHighWindow)) {
             lines.append("  level \(window.level) \(text(window.frame))")
         }
         return lines.joined(separator: "\n")
+    }
+
+    private static func describe(_ error: AXError) -> String {
+        switch error {
+        case .apiDisabled: "error: accessibility is off for this app"
+        case .cannotComplete: "error: no answer"
+        case .noValue: "none"
+        case .attributeUnsupported: "error: not supported"
+        case .invalidUIElement: "error: gone"
+        case .notImplemented: "error: not implemented"
+        default: "error \(error.rawValue)"
+        }
     }
 }

@@ -12,6 +12,10 @@ It is a direct download from [beard.fm/app/protectionless](https://beard.fm/app/
 - With more than one display, each menu bar has its own copy. The lists of menu bar items only give positions on the active
   display, so `IconFinder` goes through `MenuBarAgent`'s windows, one for each display's bar. Up to 1.0.4 it didn't, and the
   icon stayed visible, dimmed, on the inactive displays.
+- The plain symbol is recognized by its accessibility label, which the agent gives in the Mac's own language. A plain
+  lookup in the agent's bundle answers in a language Protectionless has, which is only English, so `IconFinder` loads
+  the label from every language the agent has. Up to 1.0.5 it didn't, and the symbol stayed visible on Macs set to
+  another language.
 - `CoverWindow` puts a window over it. The macOS 27 menu bar is see-through, so no fixed colour would match. The window
   server takes a stretch of empty bar from before all the icons, as wide as the spot, and blends its ends into mirrored
   copies of the bar right beside the icon.
@@ -48,6 +52,17 @@ xcodebuild -project Protectionless.xcodeproj -scheme Protectionless -configurati
 Debug builds accept `-DebugAgentBundleID <id>`, which treats that app's status item as the plain symbol;
 `-DebugPill "x y width height"`, which places a pretend icon; and `-DebugPrint`, which
 prints the diagnostics and quits.
+
+The diagnostics say whether Accessibility is allowed, the app's status and language, how each read of `MenuBarAgent`
+and `AXVisualSupportAgent` went (how many came back, or why nothing did, and how long it took), and whether the finder
+got no answer or answered with nothing. Other apps stay anonymous: only counts, frames and the system's own identifiers
+and labels are printed.
+
+```
+xcodebuild -project Protectionless.xcodeproj -scheme Protectionless -destination 'platform=macOS' test
+```
+
+runs the unit tests (`ProtectionlessTests`). They run inside the app, which stays out of the menu bar while they do.
 
 ## Releasing
 

@@ -12,7 +12,7 @@ struct ContentView: View {
         var model = [CChar](repeating: 0, count: 64), size = model.count
         sysctlbyname("hw.model", &model, &size, nil, 0)
         let text = "Protectionless \(version), macOS \(ProcessInfo.processInfo.operatingSystemVersionString), \(String(cString: model))\n"
-            + IconFinder.diagnostics()
+            + IconFinder.diagnostics(status: "\(hider.status)")
         NSPasteboard.general.clearContents()
         copied = NSPasteboard.general.setString(text, forType: .string)
     }

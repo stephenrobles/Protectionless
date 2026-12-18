@@ -20,8 +20,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         #if DEBUG
-        if CommandLine.arguments.contains("-DebugPrint") { print(IconFinder.diagnostics()); exit(0) }
+        if CommandLine.arguments.contains("-DebugPrint") { print(IconFinder.diagnostics(status: "debug")); exit(0) }
         #endif
+        // Unit tests run inside the app: leave the menu bar and the screen alone.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
         NSApp.mainMenu = makeMenu()
         hider.start()
         if !launchedAtLogin || hider.status == .needsAccess { showWindow() }
