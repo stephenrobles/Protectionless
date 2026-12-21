@@ -5,6 +5,26 @@ It is a direct download from [beard.fm/app/protectionless](https://beard.fm/app/
 
 ## How it works
 
+There are two methods. The first removes the icon, and needs access to two of macOS's settings files. The second covers it,
+and needs System & App Protection Override. Either works alone. With both, the cover hides the icon until it is gone.
+
+### Switching it off
+
+- `OverrideSettings` adds every app in macOS's record of override use (`DisplayInUseState`) to the list of apps whose Live
+  Activity is hidden, in `com.apple.universalaccess`. That removes the pill, and what a MacBook shows around its camera.
+- macOS then shows a plain symbol instead. Two settings turn that off: `AXVisualSupportAgent`'s own
+  `NSStatusItem VisibleCC Item-0`, and `isAllowed` in Control Center's `trackedApplications`. If the symbol stays,
+  `OverrideSettings.nudge()` allows it and takes that back, since the menu bar only acts on seeing the change.
+- `IconSwitch` asks for the two files with an Open panel each, so there is no need for Full Disk Access. It checks every
+  two seconds for new apps, and nudges the menu bar when the symbol is there. If it can't look at the menu bar, it does so
+  after a login, waking up, or a newly hidden app.
+- The original values are saved first. Turning off **Hide the icon** or quitting puts them back. Logging out and updating don't.
+
+The method comes from [Disbar](https://github.com/stuible/disbar) by stuible (MIT), which credits u/JBMLHHT and @itspdfu for
+the menu bar setting, and [NoLive](https://github.com/syscl/NoLive) by syscl for access to single files. The code here is our own.
+
+### Covering it
+
 - `IconFinder` asks the Accessibility API where the icon is. macOS shows it in one of three forms:
   a Live Activity pill among the menu bar items, hosted by `MenuBarAgent`; on a MacBook with a Dynamic Island, the same
   activity around the camera, in `MenuBarAgent`'s `ax-center-hud-window`; or, with the Live Activity turned off, a plain
@@ -20,12 +40,12 @@ It is a direct download from [beard.fm/app/protectionless](https://beard.fm/app/
   server takes a stretch of empty bar from before all the icons, as wide as the spot, and blends its ends into mirrored
   copies of the bar right beside the icon.
 - The island can't be covered. macOS draws it over every window, including one at the maximum level in a space with the
-  highest absolute level (tried in 1.0.3; a replica made of ordinary windows passes, the real thing doesn't). So the app asks
-  for each app's Live Activity to be turned off in System & App Protection Override, which leaves only the plain symbol.
+  highest absolute level (tried in 1.0.3; a replica made of ordinary windows passes, the real thing doesn't). Only
+  the first method removes it.
 - `Hider` looks for the icon five times a second, moves the cover with it, and takes it away when the icon or the menu
   bar goes (full screen, auto-hide).
 
-The icon is covered, not removed, and no app's permissions change. The app has no menu bar icon: opening it shows its
+No app's permissions change. The app has no menu bar icon: opening it shows its
 window, and started at login it stays out of sight.
 
 `CoverWindow` uses `CABackdropLayer`, the private layer behind `NSVisualEffectView`. It is checked before use and falls
@@ -40,7 +60,10 @@ while the icon keeps changing.
 
 ## Known limits
 
-- Reading the menu bar counts as controlling the Mac, so Protectionless itself is one of the apps the icon lists.
+- Reading the menu bar counts as controlling the Mac, so with System & App Protection Override, Protectionless itself is one
+  of the apps the icon lists.
+- After a force quit, macOS's settings stay changed until the app is opened again and quit normally, or **Hide the icon** is
+  turned off. So don't delete the app before quitting it.
 - A sharp line in the wallpaper right behind the icon gets a visible break.
 
 ## Building
@@ -62,7 +85,8 @@ and labels are printed.
 xcodebuild -project Protectionless.xcodeproj -scheme Protectionless -destination 'platform=macOS' test
 ```
 
-runs the unit tests (`ProtectionlessTests`). They run inside the app, which stays out of the menu bar while they do.
+runs the unit tests (`ProtectionlessTests`). They run inside the app, which stays out of the menu bar while they do, and use made-up
+settings files, never the Mac's own.
 
 ## Releasing
 

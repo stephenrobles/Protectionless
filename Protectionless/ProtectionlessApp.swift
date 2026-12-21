@@ -23,11 +23,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if CommandLine.arguments.contains("-DebugPrint") { print(IconFinder.diagnostics(status: "debug")); exit(0) }
         #endif
         // Unit tests run inside the app: leave the menu bar and the screen alone.
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil { return }
+        if isRunningTests { return }
         NSApp.mainMenu = makeMenu()
         hider.start()
         if !launchedAtLogin || hider.status == .needsAccess { showWindow() }
     }
+
+    /// Quitting brings the icon back, so that nothing stays changed if the app is then deleted. Logging out, restarting
+    /// and updating don't count: the app is back right after.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let isLoggingOut = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: kAEQuitReason) != nil
+        guard !isRunningTests, !isLoggingOut, !updater.isRelaunching, hider.iconSwitch.needsRestoring else { return .terminateNow }
+        hider.stop()
+        hider.iconSwitch.restore { sender.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
+    }
+
+    private var isRunningTests: Bool { ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         showWindow()

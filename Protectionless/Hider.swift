@@ -2,17 +2,25 @@ import AppKit
 import ApplicationServices
 import Observation
 
-/// Keeps a cover over the icon whenever it is in the menu bar.
+/// Keeps the icon out of sight: switched off in macOS's settings if the app may change them, and with a cover over it
+/// whenever it is in the menu bar anyway.
 @Observable
 final class Hider {
-    /// `island`: the icon is around the camera, where nothing can cover it.
-    enum Status { case needsAccess, off, waiting, hiding, island }
+    /// `island`: the icon is around the camera, where nothing can cover it. `switchedOff`: it is off in macOS's settings,
+    /// and not in the menu bar. `unchecked`: it is off there, but the app can't look at the menu bar.
+    enum Status { case needsAccess, off, waiting, hiding, island, switchedOff, unchecked }
+
+    /// macOS's own settings for the icon.
+    let iconSwitch = IconSwitch()
+    /// The app can find the icon in the menu bar.
+    private(set) var canLook = false
 
     private(set) var status = Status.waiting
 
     var isOn = UserDefaults.standard.object(forKey: "HideIcon") as? Bool ?? true {
         didSet {
             UserDefaults.standard.set(isOn, forKey: "HideIcon")
+            if !isOn { iconSwitch.restore() }
             update()
         }
     }
@@ -26,6 +34,8 @@ final class Hider {
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     func start() {
+        iconSwitch.start()
+        if !isOn { iconSwitch.restore() }
         // macOS sends no notice when menu bar items move, so look for them a few times a second.
         let timer = Timer(timeInterval: 0.2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.update() }
@@ -41,10 +51,18 @@ final class Hider {
         update()
     }
 
+    /// Leaves the menu bar to macOS, before quitting.
+    func stop() {
+        timer?.invalidate()
+        follower?.invalidate()
+        covers.forEach { $0.remove() }
+    }
+
     private func redraw(on name: Notification.Name, from center: NotificationCenter) -> NSObjectProtocol {
         center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.covers.forEach { $0.reset() }
+                if name == NSWorkspace.didWakeNotification { self?.iconSwitch.didWake() }
                 self?.update()
             }
         }
@@ -87,15 +105,18 @@ final class Hider {
 
     private func update() {
         let trusted = AXIsProcessTrusted()
+        if trusted != canLook { canLook = trusted }
+        let isSwitchedOff = iconSwitch.hasAccess && iconSwitch.problem == nil
         var items: [IconFinder.Icon] = []
         if trusted && isOn {
-            if let found = IconFinder.icons() {
+            if let found = IconFinder.icons(isSwitchedOff: isSwitchedOff) {
                 items = found
                 lastAnswer = .now
             } else if Date.now.timeIntervalSince(lastAnswer) < 5 {
                 return // A busy Mac can be slow to answer. Leave the covers where they are.
             }
         }
+        if isOn { iconSwitch.keepOff(symbolIsVisible: trusted ? items.contains { $0.form == .symbol } : nil) }
         let isInIsland = items.contains { $0.form == .island }
         items.removeAll { $0.form == .island }
         while covers.count < items.count { covers.append(CoverWindow()) }
@@ -109,7 +130,8 @@ final class Hider {
             follow()
         }
 
-        let new: Status = !trusted ? .needsAccess : !isOn ? .off : isInIsland ? .island : items.isEmpty ? .waiting : .hiding
+        let new: Status = !trusted && !iconSwitch.hasAccess ? .needsAccess : !isOn ? .off
+            : isInIsland ? .island : !items.isEmpty ? .hiding : !isSwitchedOff ? .waiting : trusted ? .switchedOff : .unchecked
         if new != status { status = new }
     }
 }

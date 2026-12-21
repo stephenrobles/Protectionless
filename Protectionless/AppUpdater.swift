@@ -6,13 +6,15 @@ import Sparkle
 /// Sparkle updates from the feed in Config/Info.plist (SUFeedURL). Updates must be signed with the
 /// EdDSA key in the release Mac's keychain (account "protectionless"); see Tools/release.sh.
 @Observable
-final class AppUpdater: NSObject, SPUStandardUserDriverDelegate {
+final class AppUpdater: NSObject, SPUUpdaterDelegate, SPUStandardUserDriverDelegate {
     static let isAvailable = true
 
     @ObservationIgnored private var controller: SPUStandardUpdaterController!
     @ObservationIgnored private var cancellable: AnyCancellable?
 
     private(set) var canCheckForUpdates = false
+    /// The app is quitting only to open again as the new version.
+    @ObservationIgnored private(set) var isRelaunching = false
 
     var automaticallyChecksForUpdates: Bool {
         get {
@@ -28,7 +30,7 @@ final class AppUpdater: NSObject, SPUStandardUserDriverDelegate {
 
     override init() {
         super.init()
-        controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: self)
+        controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: self)
         cancellable = controller.updater.publisher(for: \.canCheckForUpdates)
             .receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.canCheckForUpdates = $0 }
@@ -38,6 +40,10 @@ final class AppUpdater: NSObject, SPUStandardUserDriverDelegate {
         NSApp.activate()
         controller.checkForUpdates(nil)
     }
+
+    // MARK: - SPUUpdaterDelegate
+
+    func updaterWillRelaunchApplication(_ updater: SPUUpdater) { isRelaunching = true }
 
     // MARK: - SPUStandardUserDriverDelegate
 

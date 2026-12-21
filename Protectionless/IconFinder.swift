@@ -57,7 +57,9 @@ enum IconFinder {
     }()
 
     /// Every form of the icon that is on screen, or nil when the menu bar didn't answer in time.
-    static func icons() -> [Icon]? {
+    /// `isSwitchedOff`: the symbol is off in macOS's settings. The agent may then still list it, so also check that the
+    /// menu bar has a slot for it. Otherwise it's safer to go by the agent alone.
+    static func icons(isSwitchedOff: Bool = false) -> [Icon]? {
         #if DEBUG
         // "x y width height": pretend the icon is there, to test its cover.
         if let test = debugRect("DebugPill") {
@@ -105,6 +107,8 @@ enum IconFinder {
         for (index, item) in ownItems.enumerated() {
             let labels = labels(item.element)
             guard labels.isEmpty || labels.contains(where: { isLabel($0) }) else { continue }
+            if isSwitchedOff, let bar = menuBars.first(where: { $0.frame.intersects(item.frame) }),
+               !bar.slots(of: agentID).contains(where: { $0.intersects(item.frame) }) { continue }
             symbols.append(item.frame)
             // The other displays' bars only say which app a slot belongs to, so go by the order of the agent's slots.
             for bar in menuBars where !bar.frame.intersects(item.frame) {
