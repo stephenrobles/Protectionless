@@ -123,7 +123,7 @@ struct ContentView: View {
     private var statusSymbol: String {
         switch hider.status {
         case _ where hider.isOn && hider.iconSwitch.problem != nil: "exclamationmark.triangle.fill"
-        case .needsAccess, .island: "exclamationmark.triangle.fill"
+        case .needsAccess, .island, .noAnswer: "exclamationmark.triangle.fill"
         case .off: "pause.circle.fill"
         case .waiting, .hiding, .switchedOff, .unchecked: "checkmark.circle.fill"
         }
@@ -132,7 +132,7 @@ struct ContentView: View {
     private var statusColor: Color {
         switch hider.status {
         case _ where hider.isOn && hider.iconSwitch.problem != nil: .orange
-        case .needsAccess, .island: .orange
+        case .needsAccess, .island, .noAnswer: .orange
         case .off: .secondary
         case .waiting, .hiding, .switchedOff, .unchecked: .green
         }
@@ -148,6 +148,7 @@ struct ContentView: View {
         case .hiding: "Hiding the icon"
         case .switchedOff: "The icon is off"
         case .unchecked: "The icon is switched off"
+        case .noAnswer: "Can't read the menu bar"
         }
     }
 
@@ -163,6 +164,7 @@ struct ContentView: View {
         case .hiding: "The System & App Protection Override icon is in your menu bar, out of sight."
         case .switchedOff: "Protectionless turned the System & App Protection Override icon off in macOS's settings. It isn't in your menu bar."
         case .unchecked: "Protectionless turned the System & App Protection Override icon off in macOS's settings. It can't see your menu bar, so it can't check that the icon is gone."
+        case .noAnswer: "The menu bar isn't telling Protectionless what's in it, so the icon may still show. Click Allow next to Menu bar settings to switch it off instead."
         }
     }
 }

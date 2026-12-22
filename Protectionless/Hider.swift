@@ -7,8 +7,9 @@ import Observation
 @Observable
 final class Hider {
     /// `island`: the icon is around the camera, where nothing can cover it. `switchedOff`: it is off in macOS's settings,
-    /// and not in the menu bar. `unchecked`: it is off there, but the app can't look at the menu bar.
-    enum Status { case needsAccess, off, waiting, hiding, island, switchedOff, unchecked }
+    /// and not in the menu bar. `unchecked`: it is off there, but the app can't see the menu bar. `noAnswer`: the app may
+    /// look at the menu bar, but gets no answer from it, and that is the only way it has to hide the icon.
+    enum Status { case needsAccess, off, waiting, hiding, island, switchedOff, unchecked, noAnswer }
 
     /// macOS's own settings for the icon.
     let iconSwitch = IconSwitch()
@@ -27,7 +28,7 @@ final class Hider {
 
     @ObservationIgnored private var covers: [CoverWindow] = []
     @ObservationIgnored private var timer: Timer?
-    @ObservationIgnored private var lastAnswer = Date.distantPast
+    @ObservationIgnored private var lastAnswer = Date.now
     @ObservationIgnored private var lastFrames: [CGRect] = []
     @ObservationIgnored private var follower: Timer?
     @ObservationIgnored private var followUntil = Date.distantPast
@@ -107,16 +108,17 @@ final class Hider {
         let trusted = AXIsProcessTrusted()
         if trusted != canLook { canLook = trusted }
         let isSwitchedOff = iconSwitch.hasAccess && iconSwitch.problem == nil
-        var items: [IconFinder.Icon] = []
+        var found: [IconFinder.Icon]?
         if trusted && isOn {
-            if let found = IconFinder.icons(isSwitchedOff: isSwitchedOff) {
-                items = found
-                lastAnswer = .now
-            } else if Date.now.timeIntervalSince(lastAnswer) < 5 {
+            found = IconFinder.icons(isSwitchedOff: isSwitchedOff)
+            if found == nil, Date.now.timeIntervalSince(lastAnswer) < 5 {
                 return // A busy Mac can be slow to answer. Leave the covers where they are.
             }
         }
-        if isOn { iconSwitch.keepOff(symbolIsVisible: trusted ? items.contains { $0.form == .symbol } : nil) }
+        if found != nil || !trusted || !isOn { lastAnswer = .now }
+        // No answer isn't the same as no icon: without one, the symbol has to be switched off unseen.
+        if isOn { iconSwitch.keepOff(symbolIsVisible: found.map { $0.contains { $0.form == .symbol } }) }
+        var items = found ?? []
         let isInIsland = items.contains { $0.form == .island }
         items.removeAll { $0.form == .island }
         while covers.count < items.count { covers.append(CoverWindow()) }
@@ -130,8 +132,19 @@ final class Hider {
             follow()
         }
 
-        let new: Status = !trusted && !iconSwitch.hasAccess ? .needsAccess : !isOn ? .off
-            : isInIsland ? .island : !items.isEmpty ? .hiding : !isSwitchedOff ? .waiting : trusted ? .switchedOff : .unchecked
+        let new = Self.status(isOn: isOn, canLook: trusted, hasSettings: iconSwitch.hasAccess, isSwitchedOff: isSwitchedOff,
+                              isAnswered: found != nil, isInIsland: isInIsland, isInMenuBar: !items.isEmpty)
         if new != status { status = new }
+    }
+
+    /// `isAnswered`: the menu bar said what is in it. Only then does not finding the icon mean that it isn't there.
+    nonisolated static func status(isOn: Bool, canLook: Bool, hasSettings: Bool, isSwitchedOff: Bool,
+                                   isAnswered: Bool, isInIsland: Bool, isInMenuBar: Bool) -> Status {
+        if !canLook && !hasSettings { return .needsAccess }
+        if !isOn { return .off }
+        if isInIsland { return .island }
+        if isInMenuBar { return .hiding }
+        if isSwitchedOff { return isAnswered ? .switchedOff : .unchecked }
+        return isAnswered ? .waiting : .noAnswer
     }
 }

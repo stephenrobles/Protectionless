@@ -73,8 +73,8 @@ xcodebuild -project Protectionless.xcodeproj -scheme Protectionless -configurati
 ```
 
 Debug builds accept `-DebugAgentBundleID <id>`, which treats that app's status item as the plain symbol;
-`-DebugPill "x y width height"`, which places a pretend icon; and `-DebugPrint`, which
-prints the diagnostics and quits.
+`-DebugPill "x y width height"`, which places a pretend icon; `-DebugNoAnswer YES`, which acts as if the menu bar never
+answers; and `-DebugPrint`, which prints the diagnostics and quits.
 
 The diagnostics say whether Accessibility is allowed, the app's status and language, how each read of `MenuBarAgent`
 and `AXVisualSupportAgent` went (how many came back, or why nothing did, and how long it took), and whether the finder

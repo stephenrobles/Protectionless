@@ -65,6 +65,8 @@ enum IconFinder {
         if let test = debugRect("DebugPill") {
             return [Icon(form: .pill, frame: test, spaceBefore: 16, spaceAfter: 8, itemsStart: test.minX - 62, level: 1400)]
         }
+        // Pretend the menu bar never answers.
+        if UserDefaults.standard.bool(forKey: "DebugNoAnswer") { return nil }
         #endif
         let windows = screenWindows()
         // Full-screen apps and auto-hide take the menu bar off screen, but its items keep reporting a position.
